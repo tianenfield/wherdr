@@ -1097,7 +1097,8 @@ before.
 **Where they come from.** Each event is written into the task's own file
 (`Task.events`) in the same atomic write as the change it tells, so a
 transition and its event are saved together or not at all: wherdr never
-reports a move it did not save, and never saves a move without its event. The
+reports a move it did not save, and never saves one of the moves below without
+its event. The
 read lists the tasks as stored, between two saves, and answers with `readAt`,
 the server's clock when it read them.
 
@@ -1109,8 +1110,8 @@ number steps again.
 | `kind` | When | `on`, `cause`, `decision` |
 | --- | --- | --- |
 | `started` | the task's first step starts | |
-| `blocked` | the task starts waiting | `on: owner`: `question`, `permission` or `auth` (its agent asks), `review` (a step ends with you), `timeout`, `rounds`, `action` (an engine action failed), `stopped`, `waiting`; `on: dependency`: `task` (it waits for another task or repository), `room` (paused for room on its machine) |
-| `unblocked` | the wait ends, for any reason, including the task ending | the same `on` and `cause` as the `blocked` it ends |
+| `blocked` | a started task starts waiting (a task that never started tells nothing: it waits for the engine, and it can be removed) | `on: owner`: `question`, `permission` or `auth` (its agent asks), `review` (a step ends with you), `timeout`, `rounds`, `action` (an engine action failed), `stopped`, `waiting`; `on: dependency`: `task` (it waits for another task or repository), `room` (paused for room on its machine) |
+| `unblocked` | the wait ends, for any reason, including the task ending, or its cause changes | the same `on` and `cause` as the `blocked` it ends |
 | `decided` | you decide | `decision: approved` (Accept) or `sent_back` |
 | `failed` | the task fails | `cause: abandoned` (ended without a merge, an archive of a stopped task included) or `action` |
 | `done` | the task ends | `cause: merged`, or `marked` (*Mark done*, finished where it stood) |
@@ -1122,7 +1123,9 @@ a stop. A write that changes none of these makes no event (a log line, a
 title, a changed question is not one). The events of one write come in this
 order: `started`, `decided`, `unblocked`, `blocked`, `failed`, `done`. An
 action that fails is both `failed` and the `blocked` (`action`) that follows;
-a stop is a `blocked` (`stopped`), and its resume the `unblocked`.
+a stop is a `blocked` (`stopped`), and its resume the `unblocked`. A wait whose
+cause changes while it lasts (a question, then a stop) ends and begins again:
+an `unblocked`, then a `blocked` with the new cause.
 
 **Identity and order.** `seq` is the event's identity: a number, unique on this
 install, never given twice, always above every earlier one, and never below
@@ -1152,7 +1155,7 @@ GET /api/pm/events?after=<cursor>&limit=50  the events after that cursor
   and project key as the board shows them now (a renamed project changes
   them, not `task`).
 - **No cursor**: `mode: "recent"`, the newest `limit` events (50 by default,
-  100 at most, a larger `limit` is cut to 100, an invalid one is the default) and `next`. `earlier: true` says
+  100 at most, a larger `limit` is cut to 100, one that is not a whole number is the default (50)) and `next`. `earlier: true` says
   older ones were kept and not returned. Keep `next`.
 - **A cursor**: `mode: "replay"`, the events after it, at most `limit`, and the
   `next` to send back. `more: true` means more wait after `next`: ask again at
@@ -1172,11 +1175,15 @@ cannot be complete, in `gap`, and still returns what it has:
   The answer is the newest events, as with no cursor.
 - `ahead`: the cursor is past the newest event: history was removed (a task
   file deleted, a data folder restored from an older copy). The answer is the
-  newest events.
+  newest events. wherdr only sees this while the cursor is past what is left:
+  a task file deleted outside wherdr, with later events still stored, cannot be
+  noticed. wherdr itself deletes only a task that never started, and such a
+  task has no events.
 
 A consumer that sees `gap` reads the board (`GET /api/pm/board`) for where the
-tasks stand now, then goes on from the `next` of that answer. wherdr never
-answers *complete* when it cannot know.
+tasks stand now, then goes on from the `next` of that answer. wherdr says
+*gap* whenever it can tell that events are missing; it cannot tell about files
+removed behind its back.
 
 **What this promises, and what it does not.** Every transition wherdr saved
 (the task file was replaced) and still retains is replayed, in order, with the

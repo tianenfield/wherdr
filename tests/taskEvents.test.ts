@@ -50,7 +50,13 @@ describe('taskEventDrafts: the transitions a write makes', () => {
   it('tells nothing for a write that changes none of them, and carries no free text', () => {
     const a = task({ step: step() })
     expect(kinds(a, { ...a, title: 'Renamed', log: [{ at: 1, by: 'engine', text: 'a line' }] })).toEqual([])
-    expect(kinds(waiting(a), waiting(a, 'permission'))).toEqual([]) // still waiting: no edge
+    // A wait whose cause changes ends and begins again: an unblocked always names the cause of its blocked.
+    expect(kinds(waiting(a), waiting(a, 'permission'))).toEqual(['unblocked:owner:question', 'blocked:owner:permission'])
+    expect(kinds(waiting(a), waiting(a))).toEqual([]) // the same wait: nothing
+    // A task that never started (held for memory or a machine) waits for the engine, not for you, and may be removed: nothing.
+    const held = task({ state: 'waiting', waiting: 'held', parked: undefined })
+    expect(kinds(task({ state: 'todo' }), held)).toEqual([])
+    expect(kinds(held, task({ state: 'todo' }))).toEqual([])
     const secret = task({
       title: 'rotate /home/alice/.ssh keys', description: 'token sk-abc', question: 'Which password?', step: step({ yourTurn: { reason: 'action', badge: 'Badge words', error: 'EACCES /home/alice/x' } }),
       state: 'waiting', waiting: 'Waiting for the prompt text', parked: { on: 'https://example.com/private', need: 'the vault code', at: 1, before: [] },
@@ -68,7 +74,7 @@ describe('the cursor and the limit', () => {
     expect(readCursor('')).toBeUndefined()
     for (const bad of ['7', 'e1.x.7', 'e1.ab.', 'e2.ab.7', 'e1.ab.-1', 'e1.ab.7 ', 42, {}, ['e1.ab.7']]) expect(readCursor(bad)).toBeNull()
     expect([undefined, '', 'x', '0', '-3', '1.5'].map(limitOf)).toEqual([50, 50, 50, 50, 50, 50])
-    expect([limitOf('1'), limitOf('100'), limitOf('101'), limitOf('999999999')]).toEqual([1, EVENTS_MAX_LIMIT, EVENTS_MAX_LIMIT, 50])
+    expect([limitOf('1'), limitOf('100'), limitOf('101'), limitOf('999999999')]).toEqual([1, EVENTS_MAX_LIMIT, EVENTS_MAX_LIMIT, EVENTS_MAX_LIMIT])
   })
 
   it('answers GET only, under the same API guard as the board', () => {
@@ -207,14 +213,15 @@ describe('the store keeps them with the task, and replays them', () => {
     expect(brief(await read(store))).toEqual(['WEB-1:blocked:question'])
   })
 
-  it('never lets a caller\'s older copy drop the events on disk, nor tell a transition twice', async () => {
+  it('keeps the events on disk when a caller\'s older copy is written, and tells only what changed on disk', async () => {
     const { store } = await open()
     await projects(store)
     const t0 = await store.addTask({ project: 'WEB', title: 'A', type: 'simple' })
     const started = await store.saveTask({ ...t0, state: 'working', step: step() })
     await store.saveTask(waiting(started))
-    // Two callers hold the task as it was when it started; the second writes the same wait again.
+    // A caller still holding the task as it was when it started writes the same wait again: it changes nothing on disk, so tells nothing.
     await store.saveTask(waiting(started))
+    // Another writes its old copy with a log line: that copy is working, so the disk really goes back to working. That is told, and the earlier events stay.
     await store.saveTask({ ...started, log: [{ at: 1, by: 'engine', text: 'late' }] })
     expect(brief(await read(store))).toEqual(['WEB-1:started', 'WEB-1:blocked:question', 'WEB-1:unblocked:question'])
   })
@@ -258,17 +265,33 @@ describe('the store keeps them with the task, and replays them', () => {
     await expect(read(store, 'not-a-cursor')).rejects.toMatchObject({ code: 'bad_input' })
   })
 
-  it('tells a task deleted with its events as a gap: the newest event it held is past the cursor left', async () => {
-    const { store, install } = await open()
+  it('tells history removed outside the engine as a gap, when the cursor is past what is left', async () => {
+    const { store } = await open()
     await projects(store)
     const a = await store.addTask({ project: 'WEB', title: 'A', type: 'simple' })
     const b = await store.addTask({ project: 'API', title: 'B', type: 'simple' })
     await store.saveTask({ ...a, state: 'working', step: step() })
-    const seen = (await read(store)).next
     await store.saveTask({ ...b, state: 'working', step: step() })
-    await fs.rm(path.join(store.files.tasks, 'API-1.json')) // history removed outside the engine
-    const page = await read(store, cursorOf(install, readCursor(seen)!.seq + 1000))
-    expect(page.gap).toEqual({ reason: 'ahead' })
+    const seen = (await read(store)).next // after B's event, the newest
+    expect((await read(store, seen)).gap).toBeUndefined()
+    await fs.rm(path.join(store.files.tasks, 'API-1.json')) // B's file is gone with its events
+    const after = await read(store, seen)
+    expect(after).toMatchObject({ mode: 'recent', gap: { reason: 'ahead' } })
+    expect(brief(after)).toEqual(['WEB-1:started'])
+  })
+
+  it('leaves no events on a task that never started, so removing it takes none away', async () => {
+    const { store, install } = await open()
+    await projects(store)
+    const a = await store.addTask({ project: 'WEB', title: 'A', type: 'simple' })
+    const b = await store.addTask({ project: 'API', title: 'B', type: 'simple' })
+    const seen = (await read(store)).next
+    await store.saveTask({ ...b, state: 'waiting', waiting: 'held: no memory', held: 'no memory', step: step({ started: false }) }) // held for the engine, its step not started
+    await store.saveTask({ ...a, state: 'working', step: step() })
+    expect(brief(await read(store, seen))).toEqual(['WEB-1:started']) // nothing stored for the held task, so removing it loses nothing
+    await store.removeTask((await store.task('API-1'))!, 'user', 'removed')
+    expect(await read(store, seen)).toMatchObject({ mode: 'replay', events: [{ kind: 'started', task: 'WEB-1' }], next: expect.stringContaining(`e1.${install}.`) })
+    expect((await read(store, seen)).gap).toBeUndefined()
   })
 
   it('survives a restart: the same events, and new seqs above them even when the clock went back', async () => {

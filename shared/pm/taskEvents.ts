@@ -38,7 +38,9 @@ export const EVENTS_MAX_LIMIT = 100
 
 // The task is waiting for the user, and why.
 function ownerWait(t: Task | undefined): TaskEventCause | undefined {
-  if (!t || t.step?.done || !waitsForUser(t)) return
+  // A task that never started has no agent and no run: a held one waits for the engine, and the user may remove it
+  // (removeRefusal), so it tells nothing: a removed task's events would leave without a trace.
+  if (!t?.step?.started || t.step.done || !waitsForUser(t)) return
   if (t.stopped) return 'stopped'
   const r = t.step?.yourTurn?.reason
   if (r) return r === 'user' ? 'review' : r
@@ -58,13 +60,15 @@ export function taskEventDrafts(before: Task | null | undefined, after: Task): T
   if (s?.approved && !was?.step?.approved) out.push({ kind: 'decided', ...step, decision: 'approved' })
   if (s?.lastBack && s.lastBack.at !== was?.step?.lastBack?.at) out.push({ kind: 'decided', ...step, decision: 'sent_back' })
   const waits = [['owner', ownerWait], ['dependency', dependency]] as const
+  // A wait whose cause changes (a question, then a stop) ends and begins again, so each
+  // unblocked names the cause of the blocked before it.
   for (const [on, of] of waits) {
     const cause = of(was)
-    if (cause && !of(after)) out.push({ kind: 'unblocked', ...step, on, cause })
+    if (cause && cause !== of(after)) out.push({ kind: 'unblocked', ...step, on, cause })
   }
   for (const [on, of] of waits) {
     const cause = of(after)
-    if (cause && !of(was)) out.push({ kind: 'blocked', ...step, on, cause })
+    if (cause && cause !== of(was)) out.push({ kind: 'blocked', ...step, on, cause })
   }
   const ended = !!s?.done && !was?.step?.done
   if (ended && s?.abandoned) out.push({ kind: 'failed', ...step, cause: 'abandoned' })
@@ -80,7 +84,7 @@ export function withEvents(t: Task, kept: Pick<Task, 'events' | 'eventsFloor'>, 
   const all = [...(kept.events ?? []), ...drafts.map((d): TaskEvent => ({ seq: stamp(), at: now, ...d }))]
   const dropped = all.slice(0, Math.max(0, all.length - MAX_TASK_EVENTS))
   const events = all.slice(dropped.length)
-  const floor = Math.max(kept.eventsFloor ?? 0, ...dropped.map(e => e.seq))
+  const floor = dropped.reduce((n, e) => Math.max(n, e.seq), kept.eventsFloor ?? 0)
   const { events: _e, eventsFloor: _f, ...rest } = t
   return { ...rest, ...(events.length ? { events } : {}), ...(floor ? { eventsFloor: floor } : {}) }
 }
@@ -90,8 +94,14 @@ export function withEvents(t: Task, kept: Pick<Task, 'events' | 'eventsFloor'>, 
 // not after a restart or a deleted task) and equal times have a fixed order.
 export const stampOf = (last: number, now: number) => Math.max(now, last + 1)
 // The highest seq a set of tasks holds, or dropped.
-export const highestSeq = (tasks: Pick<Task, 'events' | 'eventsFloor'>[]) =>
-  Math.max(0, ...tasks.flatMap(t => [t.eventsFloor ?? 0, ...(t.events ?? []).map(e => e.seq)]))
+export function highestSeq(tasks: Pick<Task, 'events' | 'eventsFloor'>[]) {
+  let top = 0
+  for (const t of tasks) {
+    top = Math.max(top, t.eventsFloor ?? 0)
+    for (const e of t.events ?? []) top = Math.max(top, e.seq)
+  }
+  return top
+}
 
 // The cursor: which install's history, and the seq of the last event read.
 // Opaque to a consumer: kept and sent back as it came.
@@ -104,7 +114,7 @@ export function readCursor(raw: unknown): { install: string, seq: number } | nul
 }
 // ?limit=: a whole number from 1 to EVENTS_MAX_LIMIT; absent or not a number: the default.
 export function limitOf(raw: unknown): number {
-  const n = typeof raw === 'string' && /^\d{1,6}$/.test(raw) ? Number(raw) : NaN
+  const n = typeof raw === 'string' && /^\d{1,15}$/.test(raw) ? Number(raw) : NaN
   return Number.isFinite(n) && n >= 1 ? Math.min(n, EVENTS_MAX_LIMIT) : EVENTS_DEFAULT_LIMIT
 }
 
@@ -128,7 +138,7 @@ export interface EventsPage {
 // `shown`: a stored task id as the user sees it, and its project's shown key.
 export function replayEvents(tasks: Task[], q: { cursor: ReturnType<typeof readCursor>, limit: number }, ctx: { install: string, now: number, shown: (id: string) => { id: string, project: string } }): EventsPage {
   const all = tasks.flatMap(t => (t.events ?? []).map(e => ({ e, t }))).sort((a, b) => a.e.seq - b.e.seq)
-  const tip = highestSeq(tasks), floor = Math.max(0, ...tasks.map(t => t.eventsFloor ?? 0))
+  const tip = highestSeq(tasks), floor = tasks.reduce((n, t) => Math.max(n, t.eventsFloor ?? 0), 0)
   const out = ({ e, t }: typeof all[number]): EventOut => {
     const s = ctx.shown(t.id)
     return { seq: e.seq, at: e.at, task: t.id, shown: s.id, project: s.project, kind: e.kind, ...(e.step !== undefined ? { step: e.step } : {}), ...(e.on ? { on: e.on } : {}), ...(e.cause ? { cause: e.cause } : {}), ...(e.decision ? { decision: e.decision } : {}) }
