@@ -95,6 +95,9 @@ describe('a message sent while Codex installs or updates itself', () => {
     const sent: string[] = []
     const second = createHeld(async (_p, q) => { sent.push(q.text) }, () => 6, store)
     const panes = [pane({ installing: undefined }), pane({ id: 'p2', coreAddress: 't2', installing: undefined }), pane({ id: 'p3', coreAddress: 't3', installing: undefined })]
+    expect(second.find('w-abc', 't1')).toMatchObject({ queued: { state: 'held' } })
+    expect(second.find('w-def', 't1')).toBeUndefined()
+    expect(second.find('w-def', 't2')).toMatchObject({ queued: { state: 'failed', reason: 'unseen' } })
     second.apply(panes)
     expect(sent).toEqual(['Hi'])
     expect(panes[1]!.queued).toMatchObject([{ id: 'w-def', state: 'failed', reason: 'unseen' }])

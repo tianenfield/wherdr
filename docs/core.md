@@ -355,12 +355,12 @@ same text, same photos) was delivered: its record is deleted on the device, in e
 never comes back as **Not sent** once the conversation has moved past it. A message typed whose Enter then failed (machine
 unreachable) is never **Not sent** with Retry: the text is already in the terminal, a toast
 says to check it.
-The server remembers each message it typed (the app's id for it and a hash of its text, three
+The server remembers each message it typed (the app's id for it and text hashes, three
 days, at most 500, kept across a wherdr restart in `delivered.json` of its data folder). The pane
 state lists those ids, so a **Not sent** record of a message that did go is dropped on every
-device, also in a conversation never opened again. The same id sent again (Retry after a lost
-answer, from any device) is answered as sent and never typed twice; one still being typed gets
-that send's own answer. Only a message the agent took is remembered, never a refused one. When
+device, also in a conversation never opened again. A retry with the same id, terminal and text
+is answered as sent while its receipt is kept. While the send is in progress, a matching retry
+gets that send's own answer. The server records successful sends. When
 only the answer was lost (the network, no answer in 120 s), the bubble reads **Not confirmed**
 with Retry instead of **Not sent**. A new message with uploads or 200 characters or more whose
 text matches one typed there in the last three days is refused: its bubble reads **Already sent
@@ -393,6 +393,44 @@ placeholders and photo paths left out, since the box may show fewer placeholders
 message has photos, or a photo still as its path. A new message is never typed into a box that holds text: Claude would submit both
 as one message. The send is refused ("Not sent", with Retry): send or clear that text
 first (`server/utils/coreInput.ts`).
+
+### Read a message's delivery outcome
+
+Use `GET /api/delivery?pane_id=<pane_id>&client_id=<client_id>` under the same network,
+origin and session guard as the other agent routes. Supply the pane ID from
+`/api/state` and the ID used with `POST /api/prompt` or text plus Enter in `POST /api/input`.
+A client ID is `w-` followed by 1–32 lowercase letters or digits. The read has no
+side effects on the terminal and returns no message text.
+
+| `delivery` | Evidence for this pane and client ID |
+| --- | --- |
+| `sent` | The native send completed successfully and its receipt is still retained. A matching already-delivered retry reads the same receipt. |
+| `pending` | Wherdr is handling the send in this process. It may still be waiting for the terminal's writer slot. |
+| `queued` | The message is held by wherdr while Codex starts or updates. |
+| `unknown` | There is no current confirmation. This includes an unresolved or different pane, an unseen held send, a timeout without a receipt, an unused ID, and an expired or evicted receipt. |
+
+When present, `observed_at` is a Unix timestamp in milliseconds for the receipt,
+the start of handling the send, or the queue entry, respectively. The response
+always includes `reply: "unknown"`. A successful send records native input
+delivery evidence. The terminal's current status, its turn transitions, and
+messages in its transcript can reflect other writers or other requests, so the
+read contains no correlated turn status or reply.
+
+Generate a fresh ID per message and retry with the same terminal and exact text.
+While wherdr knows an ID through a receipt, active request, or held entry,
+reusing it for another terminal or text returns `delivery_conflict`. Older receipts
+compare text after trimming surrounding whitespace because that is what they
+stored. Paste ranges and the prompt's tab are metadata outside the text identity.
+A held send that may already have reached the terminal returns
+`delivery_unconfirmed` on a matching retry while its failed queue entry remains.
+
+Receipts survive ordinary restarts when the local save succeeds. They expire
+after three days, and only the newest 500 are retained. A crash can interrupt
+the send before the receipt is saved, and Claude's input recovery after restart
+does not establish a receipt for the original client ID. With an `unknown`
+outcome, check the terminal before retrying. An explicit retry can type again
+if the original send may have reached the terminal and its ID has no surviving
+evidence.
 
 ## Creating terminals and agents, machines
 

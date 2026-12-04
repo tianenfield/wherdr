@@ -176,7 +176,9 @@ export function takeBackFromClaude(p: Pane, io: { screen: () => Promise<string>,
 // kept on disk so that a restart of wherdr resumes them.
 // With the app's id (delivered.ts): typed once, listed as delivered. Checked
 // as a repeat when held (prompt.post.ts), never again when typed: the user chose.
-export const heldMessages = createHeld((p, q) => coreSend(coreInputDeps(), { pane_id: p.id, text: q.text, client_id: q.id, force: true }), Date.now, heldFile(path.join(DATA_DIR, 'held.json')))
+export const heldMessages: ReturnType<typeof createHeld> = createHeld((p, q) => coreSend(
+  coreInputDeps(heldMessages), { pane_id: p.id, text: q.text, client_id: q.id, force: true }, { held: q },
+), Date.now, heldFile(path.join(DATA_DIR, 'held.json')))
 
 // ---------------------------------------------------------------- poll
 export async function poll() {

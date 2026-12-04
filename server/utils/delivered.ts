@@ -1,10 +1,9 @@
 // What the server typed into each agent (coreInput.ts coreSend): the app's id
 // for the message ("w-…", app/utils/outbox.ts) and a hash of its text, kept
 // DELIVERED_TTL_MS in DATA_DIR/delivered.json (a restart keeps it), at most
-// DELIVERED_MAX records. A message is recorded once the agent took it, never on
-// a refusal: a real failure must never look sent.
-// - The same id sent again (Retry after a lost answer, from any device) is
-//   answered as sent, never typed twice.
+// DELIVERED_MAX records. A receipt is recorded after the native send succeeds.
+// - While retained, the same id, terminal and text sent again (Retry after
+//   a lost answer, from any device) is answered as sent without typing.
 // - The pane state lists the ids (Pane.delivered): the app drops their
 //   "Not sent" records, also for a conversation never opened again.
 // - A new message with the same text as a delivered one (Cancel then Send, a
@@ -18,7 +17,7 @@ import { DATA_DIR } from './env'
 import { HerdrError } from './herdr'
 import type { QueuedMessage } from '../../shared/types'
 
-export interface DeliveredRecord { id: string, terminal: string, hash: string, at: number }
+export interface DeliveredRecord { id: string, terminal: string, hash: string, textHash?: string, at: number }
 export interface DeliveredStore { load: () => unknown, save: (list: DeliveredRecord[]) => void }
 
 export const DELIVERED_TTL_MS = 3 * 24 * 3600_000
@@ -29,7 +28,11 @@ export const CLIENT_ID = /^w-[a-z0-9]{1,32}$/
 const LONG = 200
 export const repeatChecked = (text: string) => uploadNames(text).length > 0 || text.trim().length >= LONG
 
-const hashOf = (text: string) => createHash('sha256').update(text.trim()).digest('hex')
+const hashOf = (text: string) => createHash('sha256').update(text).digest('hex')
+const exactHashOf = (text: string) => hashOf(JSON.stringify(text))
+export const matchesDeliveryText = (r: DeliveredRecord, text: string) => r.textHash === undefined
+  ? r.hash === hashOf(text.trim()) // Older receipts retained only the trimmed hash.
+  : r.textHash === exactHashOf(text)
 const valid = (r: unknown): r is DeliveredRecord => {
   const x = r as DeliveredRecord
   return Boolean(x) && typeof x.id === 'string' && typeof x.terminal === 'string' && typeof x.hash === 'string' && typeof x.at === 'number'
@@ -51,16 +54,17 @@ export function createDelivered(store?: DeliveredStore, now = Date.now) {
     return list
   }
   return {
-    has: (id: string) => fresh().some(r => r.id === id),
+    find: (id: string) => fresh().findLast(r => r.id === id),
     record(terminal: string, id: string, text: string) {
-      list = [...fresh().filter(r => r.id !== id), { id, terminal, hash: hashOf(text), at: now() }].slice(-DELIVERED_MAX)
+      const receipt = { id, terminal, hash: hashOf(text.trim()), textHash: exactHashOf(text), at: now() }
+      list = [...fresh().filter(r => r.id !== id), receipt].slice(-DELIVERED_MAX)
       store?.save(list)
     },
     // All of them: a device back after many sends still drops its records.
     ids: (terminal: string) => fresh().filter(r => r.terminal === terminal).map(r => r.id),
     // When the same text last went to this terminal, if it did.
     sentAt: (terminal: string, text: string) => {
-      const h = hashOf(text)
+      const h = hashOf(text.trim())
       return fresh().findLast(r => r.terminal === terminal && r.hash === h)?.at
     },
   }

@@ -9,8 +9,9 @@ import { corePaint, pasting, readDraft, sameText } from './coreDraft'
 import { noteSubmitting, type Submitting } from './submitting'
 import { clearKeys } from './unqueue'
 import { inTurn, typingInto } from './terminalTurns'
-import { CLIENT_ID, checkRepeat, deliveredMemory, type DeliveredMemory } from './delivered'
-import type { Pane } from '../../shared/types'
+import { CLIENT_ID, checkRepeat, deliveredMemory, matchesDeliveryText, type DeliveredMemory } from './delivered'
+import type { createHeld } from './coreHeld'
+import type { Pane, QueuedMessage } from '../../shared/types'
 
 type Call = <T>(method: string, params: object, timeout: number) => Promise<T>
 export interface CoreInputDeps {
@@ -33,6 +34,7 @@ export interface CoreInputDeps {
   startByMs?: number
   /** What was typed, by the app's message id (delivered.ts). */
   delivered?: DeliveredMemory
+  held?: Pick<ReturnType<typeof createHeld>, 'find' | 'hold'>
   /** Quiet time after a send before the next writer of the terminal (see terminalTurns.ts). */
   turnSettleMs?: number
 }
@@ -40,7 +42,7 @@ export interface CoreInputDeps {
 const KEY_RE = /^[a-z0-9+\-]{1,24}$/i
 const MAX_TEXT = 256 * 1024
 
-export function coreInputDeps(): CoreInputDeps {
+export function coreInputDeps(held?: CoreInputDeps['held']): CoreInputDeps {
   return {
     call: (method, params, timeout) => {
       const endpoint = process.env.HC_SOCKET
@@ -64,6 +66,7 @@ export function coreInputDeps(): CoreInputDeps {
     screen: async p => ((await coreCall(process.env.HC_SOCKET || '', 'terminal.read', { terminal: p.coreAddress, lines: 0 }, 4000)) as { text?: string }).text,
     submitting: noteSubmitting,
     delivered: deliveredMemory(),
+    held,
     takeBack: (p) => {
       const call = (method: string, params: object, t: number) => coreCall(process.env.HC_SOCKET || '', method, params, t)
       return takeBackFromClaude(p, {
@@ -136,34 +139,83 @@ export function failure(e: unknown): never {
 // message. It is refused instead, and the conversation shows that text with
 // Send now / Clear (see coreDraft.ts): the user decides, then sends again.
 // With the app's id for the message (`client_id`, see delivered.ts): one
-// already typed is answered as sent, not typed again, and one still being
-// typed gets that send's own answer. A new message with the text of one
+// already typed is answered as sent, and one still being typed gets that
+// send's own answer, after checking the terminal and text. A new message with the text of one
 // delivered there is refused ('already_sent', with its time) unless `force`:
 // checked again and recorded inside the terminal's turn, so two sends of the
 // same text in a row never both type it.
-export async function coreSend(deps: CoreInputDeps, b: { pane_id?: unknown, text?: unknown, pastes?: unknown, client_id?: unknown, force?: unknown }) {
+interface SendOptions {
+  beforeSend?: () => Promise<void>
+  holdWhileInstalling?: boolean
+  /** Only the held worker can advance its queue entry to a send. */
+  held?: QueuedMessage
+}
+
+export async function coreSend(deps: CoreInputDeps, b: { pane_id?: unknown, text?: unknown, pastes?: unknown, client_id?: unknown, force?: unknown }, options: SendOptions = {}) {
+  const p = target(deps, b.pane_id)
+  const terminal = p.coreAddress!
+  const text = typeof b.text === 'string' ? b.text : ''
   const id = typeof b.client_id === 'string' && CLIENT_ID.test(b.client_id) ? b.client_id : null
   const mem = deps.delivered
-  if (!id || !mem) return sendOnce(deps, b)
-  if (mem.has(id)) return { ok: true, started: null, delivered: true }
-  const running = sending.get(id)
-  if (running) return running
-  const p = target(deps, b.pane_id)
-  const text = typeof b.text === 'string' ? b.text : ''
-  const check = () => checkRepeat(mem, p.coreAddress!, text, b.force)
-  check()
-  const run = sendOnce(deps, b, { check, done: () => mem.record(p.coreAddress!, id, text) }).finally(() => sending.delete(id))
-  sending.set(id, run)
-  return run
-}
-const sending = new Map<string, ReturnType<typeof sendOnce>>()
-
-// `turn`: run in the terminal's turn, before typing (`check`) and once typed (`done`).
-async function sendOnce(deps: CoreInputDeps, b: { pane_id?: unknown, text?: unknown, pastes?: unknown }, turn?: { check: () => void, done: () => void }) {
-  const p = target(deps, b.pane_id)
-  const text = typeof b.text === 'string' ? b.text : ''
+  const recorded = id && mem?.find(id)
+  const running = id && sending.get(id)
+  const waiting = id && deps.held?.find(id)
+  if ((recorded && (recorded.terminal !== terminal || !matchesDeliveryText(recorded, text))) ||
+      (running && (running.terminal !== terminal || running.text !== text)) ||
+      (waiting && (waiting.terminal !== terminal || waiting.queued.text !== text))) {
+    throw new HerdrError('delivery_conflict', 'This delivery ID belongs to a different terminal or message')
+  }
+  if (recorded) return { ok: true, started: null, delivered: true }
+  if (running) return running.run
+  if (waiting && waiting.queued !== options.held) {
+    if (waiting.queued.state === 'failed') {
+      throw Object.assign(new HerdrError('delivery_unconfirmed', 'Delivery was not confirmed: check the terminal before sending again'), { unconfirmed: true })
+    }
+    return { ok: true, queued: waiting.queued }
+  }
   if (!text.trim() || isBareBang(text)) throw new HerdrError('empty', 'Empty message')
   if (text.length > MAX_TEXT) throw new HerdrError('too_large', 'Message too large')
+  if (options.holdWhileInstalling && p.installing && deps.held) {
+    if (mem) checkRepeat(mem, terminal, text, b.force, p.queued)
+    keepPastes(text, b.pastes)
+    const queued = deps.held.hold(p, text, id)
+    deps.refresh()
+    return { ok: true, queued }
+  }
+  if (!id || !mem) return sendOnce(deps, p, text, b.pastes, options.beforeSend)
+  const check = () => checkRepeat(mem, terminal, text, b.force)
+  check()
+  const at = Date.now()
+  const run = sendOnce(deps, p, text, b.pastes, options.beforeSend, { check, done: () => mem.record(terminal, id, text) }).finally(() => sending.delete(id))
+  sending.set(id, { terminal, text, at, run })
+  return run
+}
+const sending = new Map<string, { terminal: string, text: string, at: number, run: ReturnType<typeof sendOnce> }>()
+
+// Read only the evidence tied to this ID and terminal. The pane's current
+// status and its transcript do not link a turn or a reply to a client ID.
+export function deliveryOutcome(deps: Pick<CoreInputDeps, 'pane' | 'delivered' | 'held'>, paneId: unknown, id: unknown) {
+  if (typeof paneId !== 'string' || !paneId || typeof id !== 'string' || !CLIENT_ID.test(id)) {
+    throw new HerdrError('bad_delivery', 'A pane ID and a valid client ID are required')
+  }
+  const reply = 'unknown' as const
+  const unknown = { delivery: 'unknown', reply } as const
+  const terminal = deps.pane(paneId)?.coreAddress
+  if (!terminal) return unknown
+  const recorded = deps.delivered?.find(id)
+  if (recorded) return recorded.terminal === terminal ? { delivery: 'sent', reply, observed_at: recorded.at } : unknown
+  const running = sending.get(id)
+  if (running) return running.terminal === terminal ? { delivery: 'pending', reply, observed_at: running.at } : unknown
+  const waiting = deps.held?.find(id, terminal)
+  if (waiting?.queued.state === 'held') {
+    return { delivery: 'queued', reply, observed_at: waiting.queued.at }
+  }
+  return unknown
+}
+
+// `turn`: run in the terminal's turn, before typing (`check`) and once typed (`done`).
+async function sendOnce(deps: CoreInputDeps, p: Pane, text: string, pastes: unknown, beforeSend?: () => Promise<void>, turn?: { check: () => void, done: () => void }) {
+  if (beforeSend) await beforeSend()
   const waited = typingInto(p.coreAddress!)
   const queuedAt = Date.now()
   // Bounded under the app's SEND_DEADLINE_MS (app/utils/outbox.ts, 120 s).
@@ -181,7 +233,7 @@ async function sendOnce(deps: CoreInputDeps, b: { pane_id?: unknown, text?: unkn
     clearTimeout(timer)
     if (expired || Date.now() >= startBy) throw late()
     turn?.check()
-    return typeIn(deps, p, text, b.pastes, waited, startBy, queuedAt + SEND_BUDGET_MS).then((r) => { turn?.done(); return r })
+    return typeIn(deps, p, text, pastes, waited, startBy, queuedAt + SEND_BUDGET_MS).then((r) => { turn?.done(); return r })
   }, deps.turnSettleMs)
   const deadline = new Promise<never>((_, reject) => {
     timer = setTimeout(() => { expired = true; reject(late()) }, Math.max(0, startBy - Date.now()))
@@ -491,7 +543,7 @@ async function submitLeftInput(deps: CoreInputDeps, p: Pane, field: (p: Pane) =>
 }
 
 // Raw route: text + Enter is a message, named keys go through terminal.keys.
-export async function coreInput(deps: CoreInputDeps, b: { pane_id?: unknown, text?: unknown, keys?: unknown }) {
+export async function coreInput(deps: CoreInputDeps, b: { pane_id?: unknown, text?: unknown, keys?: unknown, client_id?: unknown }) {
   const keys = Array.isArray(b.keys) ? b.keys : []
   if (typeof b.text === 'string' && b.text) {
     if (keys.length !== 1 || keys[0] !== 'enter') throw new HerdrError('unsupported', 'Type this text in the terminal')

@@ -42,6 +42,7 @@ const BASE = [
   'client-plugins/preview', 'client-plugins/install', 'client-plugins/check', 'client-plugins/remove',
   'state', 'config', 'settings', 'health', 'search',
   'chat', 'chat/image', 'prompt', 'input', 'interrupt', 'close', 'agents', 'codex-restart',
+  'GET delivery',
   'dirs', 'isgit', 'quotas', 'claude-statusline', 'claude-setup',
   'machine/add', 'machine/connect', 'machine/core', 'machine/core-rename', 'machine/core-forget',
   'upload', 'attach', 'file', 'keep', 'checklist', 'open-editor', 'open-terminal', 'open-folder',

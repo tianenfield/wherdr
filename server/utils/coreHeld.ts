@@ -71,6 +71,16 @@ export function createHeld(send: (p: Pane, q: QueuedMessage) => Promise<unknown>
     else held.delete(address)
   }
   return {
+    find(id: string, address?: string) {
+      if (address !== undefined) {
+        const queued = held.get(address)?.find(q => q.id === id)
+        return queued ? { terminal: address, queued } : undefined
+      }
+      for (const [terminal, list] of held) {
+        const queued = list.find(q => q.id === id)
+        if (queued) return { terminal, queued }
+      }
+    },
     // `clientId`: the app's id for the bubble it already shows (app/utils/outbox.ts).
     // Sent again (its answer lost): the message already held is returned, not held twice.
     hold(p: Pane, text: string, clientId?: unknown, byHolder = false): QueuedMessage {

@@ -4,7 +4,9 @@
 import { describe, expect, it, vi } from 'vitest'
 vi.hoisted(async () => { const { mkdtempSync } = await import('node:fs'); const { tmpdir } = await import('node:os'); process.env.DATA_DIR = mkdtempSync(`${tmpdir()}/wherdr-delivered-`) })
 import { DELIVERED_MAX, DELIVERED_TTL_MS, checkRepeat, createDelivered, repeatChecked, type DeliveredRecord, type DeliveredStore } from '../server/utils/delivered'
-import { coreSend, type CoreInputDeps } from '../server/utils/coreInput'
+import { coreInput, coreSend, deliveryOutcome, type CoreInputDeps } from '../server/utils/coreInput'
+import { createHeld } from '../server/utils/coreHeld'
+import { CoreError } from '../server/utils/core'
 import type { Pane } from '../shared/types'
 
 const T0 = Date.parse('2026-01-01T10:00:00Z')
@@ -20,21 +22,23 @@ describe('delivered: the server memory of what it typed', () => {
     const store = memoryStore()
     createDelivered(store, () => now).record('m/t1', 'w-a', LONG)
     const again = createDelivered(store, () => now)
-    expect(again.has('w-a')).toBe(true)
+    const d = { pane: () => ({ coreAddress: 'm/t1' }) as Pane, delivered: again }
+    expect(deliveryOutcome(d, 't1', 'w-a')).toEqual({ delivery: 'sent', reply: 'unknown', observed_at: T0 })
     expect(again.ids('m/t1')).toEqual(['w-a'])
     expect(again.ids('m/t2')).toEqual([])
     expect(again.sentAt('m/t1', `  ${LONG}\n`)).toBe(T0)
     expect(again.sentAt('m/t2', LONG)).toBeUndefined()
     now = T0 + DELIVERED_TTL_MS
-    expect(again.has('w-a')).toBe(false)
+    expect(deliveryOutcome(d, 't1', 'w-a')).toEqual({ delivery: 'unknown', reply: 'unknown' })
     expect(again.sentAt('m/t1', LONG)).toBeUndefined()
   })
 
   it('stays bounded, the oldest go first', () => {
     const mem = createDelivered(memoryStore(), () => T0)
     for (let i = 0; i <= DELIVERED_MAX; i++) mem.record('m/t1', `w-${i}`, `text ${i}`)
-    expect(mem.has('w-0')).toBe(false)
-    expect(mem.has(`w-${DELIVERED_MAX}`)).toBe(true)
+    const d = { pane: () => ({ coreAddress: 'm/t1' }) as Pane, delivered: mem }
+    expect(deliveryOutcome(d, 't1', 'w-0')).toEqual({ delivery: 'unknown', reply: 'unknown' })
+    expect(deliveryOutcome(d, 't1', `w-${DELIVERED_MAX}`)).toMatchObject({ delivery: 'sent' })
     // All listed in the state: a device back after many sends drops its oldest record too.
     expect(mem.ids('m/t1')).toHaveLength(DELIVERED_MAX)
   })
@@ -80,11 +84,108 @@ describe('delivered: coreSend with the app id', () => {
     expect(t.d.delivered!.ids('m/t1')).toEqual(['w-a'])
   })
 
+  it('rejects a different target or text both during a send and after it was recorded', async () => {
+    const t = deps()
+    const request = { pane_id: 't1', text: 'hi', client_id: 'w-scope' }
+    const first = coreSend(t.d, request)
+    const conflicts = () => [
+      coreSend(t.d, { ...request, pane_id: 't2', force: true }),
+      coreInput(t.d, { ...request, text: ' hi', keys: ['enter'] }),
+    ]
+    for (const result of await Promise.allSettled(conflicts())) {
+      expect(result).toMatchObject({ status: 'rejected', reason: { code: 'delivery_conflict' } })
+    }
+    await first
+    for (const result of await Promise.allSettled(conflicts())) {
+      expect(result).toMatchObject({ status: 'rejected', reason: { code: 'delivery_conflict' } })
+    }
+    expect(t.sends).toEqual(['hi'])
+  })
+
+  it('reports pending, then sent, with no correlated reply', async () => {
+    const t = deps()
+    t.d.delivered = createDelivered(memoryStore(), () => T0)
+    const id = 'w-read'
+    const read = (pane = 't1') => deliveryOutcome(t.d, pane, id)
+    expect(read()).toEqual({ delivery: 'unknown', reply: 'unknown' })
+    const run = coreSend(t.d, { pane_id: 't1', text: 'hi', client_id: id })
+    expect(read()).toMatchObject({ delivery: 'pending', reply: 'unknown', observed_at: expect.any(Number) })
+    expect(read('t2')).toEqual({ delivery: 'unknown', reply: 'unknown' })
+    await run
+    expect(read()).toEqual({ delivery: 'sent', reply: 'unknown', observed_at: T0 })
+    t.d.pane = () => undefined
+    expect(read()).toEqual({ delivery: 'unknown', reply: 'unknown' })
+  })
+
+  it('reserves the ID while the prompt is being noted and shares one result with an input retry', async () => {
+    const t = deps()
+    const request = { pane_id: 't1', text: 'hi', client_id: 'w-note' }
+    const note = Promise.withResolvers<void>()
+    const beforeSend = vi.fn(() => note.promise)
+    const first = coreSend(t.d, request, { beforeSend })
+    const retry = coreInput(t.d, { ...request, keys: ['enter'] })
+    expect(deliveryOutcome(t.d, 't1', request.client_id)).toMatchObject({ delivery: 'pending' })
+    expect(t.sends).toEqual([])
+    note.resolve()
+    expect(await retry).toEqual(await first)
+    expect(t.sends).toEqual(['hi'])
+    expect(beforeSend).toHaveBeenCalledTimes(1)
+  })
+
+  it('reads a legacy receipt and applies its original trimmed text comparison', async () => {
+    const t = deps()
+    const store = memoryStore()
+    createDelivered(store).record('m/t1', 'w-legacy', ' hi ')
+    store.save(store.load()!.map(({ id, terminal, hash, at }) => ({ id, terminal, hash, at })))
+    t.d.delivered = createDelivered(store)
+    const request = { pane_id: 't1', text: 'hi', client_id: 'w-legacy' }
+    expect(deliveryOutcome(t.d, 't1', request.client_id)).toMatchObject({ delivery: 'sent' })
+    await expect(coreSend(t.d, request)).resolves.toMatchObject({ delivered: true })
+    await expect(coreSend(t.d, { ...request, text: 'other' })).rejects.toMatchObject({ code: 'delivery_conflict' })
+    expect(t.sends).toEqual([])
+  })
+
+  it('leaves an ambiguous core send unconfirmed even if the pane appears done', async () => {
+    const t = deps(() => new CoreError('timeout', 'timed out'))
+    const pane = t.d.pane
+    t.d.pane = id => ({ ...pane(id)!, status: 'done' })
+    const request = { pane_id: 't1', text: 'hi', keys: ['enter'], client_id: 'w-uncertain' }
+    const replies = await Promise.allSettled([coreInput(t.d, request), coreInput(t.d, request)])
+    for (const result of replies) {
+      expect(result).toMatchObject({ status: 'rejected', reason: { code: 'timeout' } })
+    }
+    expect(deliveryOutcome(t.d, 't1', 'w-uncertain')).toEqual({ delivery: 'unknown', reply: 'unknown' })
+    expect(t.sends).toEqual(['hi'])
+  })
+
+  it('reads a held ID, coordinates its drain and refuses an ambiguous held retry', async () => {
+    const t = deps(() => new CoreError('disconnected', 'lost connection'))
+    const request = { pane_id: 't1', text: 'hi', client_id: 'w-held' }
+    let draining: Promise<unknown> | undefined
+    const held = createHeld((p, q) => (draining = coreSend(t.d, { ...request, pane_id: p.id }, { held: q })), () => T0)
+    t.d.held = held
+    const installing = { ...t.d.pane('t1')!, installing: true }
+    t.d.pane = id => id === 't1' ? installing : { ...installing, id, coreAddress: `m/${id}` }
+    const read = () => deliveryOutcome(t.d, 't1', request.client_id)
+    expect(await coreSend(t.d, request, { holdWhileInstalling: true })).toMatchObject({ queued: { id: request.client_id } })
+    expect(read()).toEqual({ delivery: 'queued', reply: 'unknown', observed_at: T0 })
+    await expect(coreSend(t.d, { ...request, pane_id: 't2' }, { holdWhileInstalling: true })).rejects.toMatchObject({ code: 'delivery_conflict' })
+    await expect(coreInput(t.d, { ...request, text: 'other', keys: ['enter'] })).rejects.toMatchObject({ code: 'delivery_conflict' })
+    installing.installing = false
+    expect(await coreSend(t.d, request)).toMatchObject({ queued: { id: request.client_id } })
+    held.apply([installing])
+    expect(read()).toMatchObject({ delivery: 'pending', reply: 'unknown' })
+    await expect(draining).rejects.toMatchObject({ unconfirmed: true })
+    expect(read()).toEqual({ delivery: 'unknown', reply: 'unknown' })
+    await expect(coreSend(t.d, request)).rejects.toMatchObject({ code: 'delivery_unconfirmed', unconfirmed: true })
+    expect(t.sends).toEqual(['hi'])
+  })
+
   it('records nothing for a refused send: its Retry types it', async () => {
     let fail = true
     const t = deps(() => (fail ? new Error('boom') : { started: true }))
     await expect(coreSend(t.d, { pane_id: 't1', text: 'hi', client_id: 'w-a' })).rejects.toBeTruthy()
-    expect(t.d.delivered!.has('w-a')).toBe(false)
+    expect(t.d.delivered!.find('w-a')).toBeUndefined()
     fail = false
     await coreSend(t.d, { pane_id: 't1', text: 'hi', client_id: 'w-a' })
     expect(t.sends).toEqual(['hi', 'hi'])

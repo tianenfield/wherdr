@@ -36,6 +36,7 @@ test('core smoke: home, conversation attach and key bar, terminal attach', async
     })()
     : call.method === 'doc.get' ? { value: call.params.on ? null : { spaces: [{ id: 'sp1', name: 'Demo', folder: '/workspace/demo', tabs: [{ id: 'tbA', name: 'Main' }] }] }, version: 1 }
     : call.method === 'terminal.put' ? { path: `/remote/${call.params.name}` }
+    : call.method === 'terminal.send' ? { started: true }
     : call.method === 'terminal.keys' ? { status: null, turn: 0 }
     : undefined)
   // Agents in the latest state frame of /ws/events (pongs and settings messages have no panes).
@@ -50,6 +51,8 @@ test('core smoke: home, conversation attach and key bar, terminal attach', async
     })
   })
   try {
+    const deliveryUrl = core.url + '/api/delivery'
+    expect((await page.request.get(deliveryUrl)).status()).toBe(401)
     await core.open(page)
     // Worker policies come from their own script responses. Keep the ORT
     // permission off the page, and prove Nitro applies this exact route rule.
@@ -66,6 +69,22 @@ test('core smoke: home, conversation attach and key bar, terminal attach', async
     await page.getByRole('button', { name: /review-agent/ }).first().click()
     await expect(page).toHaveURL(/#\/(a|t)\//)
     await expect(page.locator('.agent-top')).toBeVisible()
+    // The built routes share the same client ID and this read uses the normal API guard.
+    const state = await (await page.request.get(core.url + '/api/state')).json()
+    const paneId = state.panes.find((p: { coreAddress: string }) => p.coreAddress === terminal.address).id
+    const params = { pane_id: paneId, client_id: 'w-smoke' }
+    const post = { headers: { origin: core.url }, data: { ...params, text: 'Review the example' } }
+    expect(await (await page.request.get(deliveryUrl, { params })).json()).toEqual({ delivery: 'unknown', reply: 'unknown' })
+    expect((await page.request.post(core.url + '/api/prompt', post)).status()).toBe(200)
+    const receipt = await page.request.get(deliveryUrl, { params })
+    expect(receipt.headers()['cache-control']).toBe('no-store')
+    expect(await receipt.json()).toEqual({ delivery: 'sent', reply: 'unknown', observed_at: expect.any(Number) })
+    const retry = await page.request.post(core.url + '/api/input', { ...post, data: { ...post.data, keys: ['enter'] } })
+    expect(await retry.json()).toEqual({ ok: true, started: null, delivered: true })
+    const conflict = await page.request.post(core.url + '/api/prompt', { ...post, data: { ...post.data, text: 'Changed example' } })
+    expect(conflict.status()).toBe(400)
+    expect(await conflict.json()).toMatchObject({ code: 'delivery_conflict' })
+    expect(core.calls.filter(c => c.method === 'terminal.send')).toHaveLength(1)
     const toChat = page.getByRole('button', { name: 'Conversation', exact: true })
     if (await toChat.count() && await toChat.getAttribute('aria-pressed') === 'false') await toChat.click()
 
