@@ -181,6 +181,90 @@ describe('delivered: coreSend with the app id', () => {
     expect(t.sends).toEqual(['hi'])
   })
 
+  // A malformed ID that is silently dropped would send unprotected: two submissions type twice.
+  const MALFORMED: unknown[] = ['', ' ', 'bad', 'W-A', 'w-', 'w-a b', 'w-a_b', 'w-é', 'w-a\n', `w-${'a'.repeat(33)}`, 'held-1', 0, 1, true, false, {}, [], ['w-a']]
+  const untouched = (t: ReturnType<typeof deps>) => {
+    expect(t.sends).toEqual([])
+    expect(t.d.delivered!.ids('m/t1')).toEqual([])
+  }
+
+  it('refuses a supplied malformed ID before any side effect, on the prompt and the text-plus-Enter paths', async () => {
+    for (const bad of MALFORMED) {
+      const t = deps()
+      const beforeSend = vi.fn(async () => {})
+      const hold = vi.fn()
+      t.d.held = { find: () => undefined, hold }
+      t.d.pane = id => ({ id, workspace: 'w1', coreAddress: `m/${id}`, agent: 'codex', installing: true }) as Pane
+      const refused = { status: 'rejected', reason: { code: 'bad_delivery', message: 'The client ID must be w- followed by 1–32 lowercase letters or digits, or left out' } }
+      const request = { pane_id: 't1', text: LONG, client_id: bad }
+      const results = await Promise.allSettled([
+        coreSend(t.d, request, { beforeSend }),
+        coreSend(t.d, request, { beforeSend, holdWhileInstalling: true }),
+        coreSend(t.d, { ...request, force: true }),
+        coreInput(t.d, { ...request, keys: ['enter'] }),
+      ])
+      for (const r of results) expect(r, JSON.stringify(bad)).toMatchObject(refused)
+      expect(beforeSend).not.toHaveBeenCalled()
+      expect(hold).not.toHaveBeenCalled()
+      untouched(t)
+      // Nothing was reserved: the first valid send of the same message goes through.
+      t.d.pane = id => ({ id, workspace: 'w1', coreAddress: `m/${id}`, agent: 'codex' }) as Pane
+      await coreSend(t.d, { ...request, client_id: 'w-ok' })
+      expect(t.sends).toEqual([LONG])
+    }
+  })
+
+  it('refuses a malformed ID twice in a row without ever typing, never as a legacy send', async () => {
+    const t = deps()
+    for (let i = 0; i < 2; i++) {
+      await expect(coreSend(t.d, { pane_id: 't1', text: 'hi', client_id: 'bad id' })).rejects.toMatchObject({ code: 'bad_delivery' })
+    }
+    untouched(t)
+  })
+
+  it('still sends a message with no ID as before, and a null or undefined ID is no ID', async () => {
+    const t = deps()
+    await coreSend(t.d, { pane_id: 't1', text: 'hi' })
+    await coreSend(t.d, { pane_id: 't1', text: 'hi', client_id: undefined })
+    await coreSend(t.d, { pane_id: 't1', text: 'hi', client_id: null })
+    await coreInput(t.d, { pane_id: 't1', text: 'hi', keys: ['enter'] })
+    // Without an ID there is no receipt and no protection: each submission types.
+    expect(t.sends).toEqual(['hi', 'hi', 'hi', 'hi'])
+    expect(t.d.delivered!.ids('m/t1')).toEqual([])
+  })
+
+  it('keeps key-only input working whatever client_id it carries', async () => {
+    const t = deps()
+    const calls: unknown[] = []
+    t.d.call = async (method, params) => { calls.push([method, params]); return {} as never }
+    for (const bad of ['bad', '', 7, {}]) {
+      expect(await coreInput(t.d, { pane_id: 't1', keys: ['enter'], client_id: bad })).toEqual({ ok: true })
+    }
+    expect(calls).toHaveLength(4)
+    expect(calls[0]).toEqual(['terminal.keys', { terminal: 'm/t1', keys: ['enter'] }])
+  })
+
+  it('keeps a valid ID protected after refusals: same-ID retry answered, other text or terminal conflicts', async () => {
+    const t = deps()
+    await expect(coreSend(t.d, { pane_id: 't1', text: 'hi', client_id: 'w-Bad' })).rejects.toMatchObject({ code: 'bad_delivery' })
+    const request = { pane_id: 't1', text: 'hi', client_id: 'w-good1' }
+    await coreSend(t.d, request)
+    expect(await coreSend(t.d, request)).toEqual({ ok: true, started: null, delivered: true })
+    await expect(coreSend(t.d, { ...request, text: 'other' })).rejects.toMatchObject({ code: 'delivery_conflict' })
+    await expect(coreSend(t.d, { ...request, pane_id: 't2' })).rejects.toMatchObject({ code: 'delivery_conflict' })
+    expect(t.sends).toEqual(['hi'])
+  })
+
+  it('lets the held queue type a message it numbered itself, so a generated held ID is not refused', async () => {
+    const t = deps()
+    const hold = vi.fn()
+    t.d.held = { find: () => undefined, hold }
+    const queued = { id: 'held-abc-1', text: 'hi', at: T0, state: 'held' as const }
+    await coreSend(t.d, { pane_id: 't1', text: 'hi', client_id: queued.id, force: true }, { held: queued })
+    expect(t.sends).toEqual(['hi'])
+    expect(t.d.delivered!.ids('m/t1')).toEqual([])
+  })
+
   it('records nothing for a refused send: its Retry types it', async () => {
     let fail = true
     const t = deps(() => (fail ? new Error('boom') : { started: true }))

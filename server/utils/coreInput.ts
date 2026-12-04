@@ -143,7 +143,18 @@ export function failure(e: unknown): never {
 // send's own answer, after checking the terminal and text. A new message with the text of one
 // delivered there is refused ('already_sent', with its time) unless `force`:
 // checked again and recorded inside the terminal's turn, so two sends of the
-// same text in a row never both type it.
+// same text in a row never both type it. A supplied `client_id` that is not valid is
+// refused ('bad_delivery', suppliedClientId); with none, the send is unprotected.
+// An ID that is supplied (anything but absent or null) must be a valid one: a
+// malformed one is refused ('bad_delivery') before anything is noted, held or
+// typed, never sent as if it had no ID, which would leave the message
+// unprotected against a second submission. Left out, the send is the legacy one.
+export function suppliedClientId(raw: unknown): string | null {
+  if (raw === undefined || raw === null) return null
+  if (typeof raw === 'string' && CLIENT_ID.test(raw)) return raw
+  throw new HerdrError('bad_delivery', 'The client ID must be w- followed by 1–32 lowercase letters or digits, or left out')
+}
+
 interface SendOptions {
   beforeSend?: () => Promise<void>
   holdWhileInstalling?: boolean
@@ -152,10 +163,11 @@ interface SendOptions {
 }
 
 export async function coreSend(deps: CoreInputDeps, b: { pane_id?: unknown, text?: unknown, pastes?: unknown, client_id?: unknown, force?: unknown }, options: SendOptions = {}) {
+  // The held queue types with its own entry's id, which may be one it numbered itself ("held-…"): no ID of the sender's.
+  const id = options.held ? (typeof b.client_id === 'string' && CLIENT_ID.test(b.client_id) ? b.client_id : null) : suppliedClientId(b.client_id)
   const p = target(deps, b.pane_id)
   const terminal = p.coreAddress!
   const text = typeof b.text === 'string' ? b.text : ''
-  const id = typeof b.client_id === 'string' && CLIENT_ID.test(b.client_id) ? b.client_id : null
   const mem = deps.delivered
   const recorded = id && mem?.find(id)
   const running = id && sending.get(id)

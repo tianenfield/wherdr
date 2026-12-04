@@ -9,6 +9,10 @@ export default defineApi(async (_event, b) => {
   if (typeof b.identity === 'string' && !(typeof b.text === 'string' && b.text)) return coreNav(coreChooseDeps(), b)
   const base = coreInputDeps(heldMessages)
   const id = typeof b.pane_id === 'string' ? b.pane_id : ''
-  if (typeof b.text === 'string' && b.text.trim()) userWrote(findPane(id)?.coreAddress)
+  if (typeof b.text === 'string' && b.text.trim()) {
+    // A malformed ID is refused before this note, as coreSend would (key-only input ignores it).
+    suppliedClientId(b.client_id)
+    userWrote(findPane(id)?.coreAddress)
+  }
   return coreInput({ ...base, refresh: () => { if (id) coreScreens().keyed(id); base.refresh() } }, b)
 })

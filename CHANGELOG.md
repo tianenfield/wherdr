@@ -18,6 +18,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **A malformed delivery ID on a message send is refused, not ignored.** `POST /api/prompt` and text plus Enter in `POST /api/input` now answer 400 `bad_delivery` for a supplied `client_id` that is not `w-` and 1–32 lowercase letters or digits (as `GET /api/delivery` already did), before anything is noted, held or typed. Until now such an ID silently fell back to an unprotected send that two submissions typed twice. Leaving the ID out (or `null`) is unchanged, and so are key-only calls ([Delivery outcomes](docs/core.md#read-a-messages-delivery-outcome)).
 - **A Claude coordinator's first message arrives as a prompt.** On a new conversation, wherdr typed the message after `--add-dir <repo>`, which takes every following word as another folder, so a project coordinator on Claude started without its first instruction (the default workflow's first reply, a workspace's first prompt). The message now follows `--`, which ends Claude's options (#1131).
 
 ## [3.2.3] — 2026-11-28

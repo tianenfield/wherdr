@@ -84,6 +84,12 @@ test('core smoke: home, conversation attach and key bar, terminal attach', async
     const conflict = await page.request.post(core.url + '/api/prompt', { ...post, data: { ...post.data, text: 'Changed example' } })
     expect(conflict.status()).toBe(400)
     expect(await conflict.json()).toMatchObject({ code: 'delivery_conflict' })
+    // A supplied ID the delivery read would refuse is refused on both send routes, with nothing typed.
+    for (const route of ['/api/prompt', '/api/input']) {
+      const bad = await page.request.post(core.url + route, { ...post, data: { ...post.data, client_id: 'not valid', keys: ['enter'] } })
+      expect(bad.status()).toBe(400)
+      expect(await bad.json()).toMatchObject({ code: 'bad_delivery' })
+    }
     expect(core.calls.filter(c => c.method === 'terminal.send')).toHaveLength(1)
     const toChat = page.getByRole('button', { name: 'Conversation', exact: true })
     if (await toChat.count() && await toChat.getAttribute('aria-pressed') === 'false') await toChat.click()
