@@ -9,6 +9,8 @@ import { userWrote } from '../utils/pmTalk'
 // typed once Codex is ready (coreHeld.ts). Codex stopped by its update: refused
 // ("Not sent"), the conversation offers to restart it first.
 export default defineApi(async (_event, b) => {
+  // A supplied malformed ID is refused first, whatever the pane's state (coreSend does the same).
+  suppliedClientId(b.client_id)
   const deps = coreInputDeps(heldMessages)
   const p = deps.pane(String(b.pane_id))
   const text = typeof b.text === 'string' ? b.text : ''

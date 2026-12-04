@@ -425,8 +425,10 @@ be w- followed by 1–32 lowercase letters or digits, or left out" }`, the code 
 status `GET /api/delivery` also uses, before wherdr notes the message, holds it or
 types anything, so it is never sent as if it had no ID. The refusal records no
 receipt and reserves nothing. Leaving `client_id` out, or sending `null`, keeps
-the legacy send: no receipt, no retry protection and no repeat check, so two
-submissions are typed twice. Key-only calls to
+the legacy send: no receipt and no retry protection, so two submissions are
+typed twice, and no repeat check against earlier sends, except that a message
+held while Codex installs or updates still refuses a repeated long or upload
+message (`already_sent`) as before. Key-only calls to
 `POST /api/input` ignore `client_id`. While wherdr knows an ID through a receipt, active request, or held entry,
 reusing it for another terminal or text returns `delivery_conflict`. Older receipts
 compare text after trimming surrounding whitespace because that is what they

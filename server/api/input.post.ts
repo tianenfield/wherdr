@@ -10,8 +10,9 @@ export default defineApi(async (_event, b) => {
   const base = coreInputDeps(heldMessages)
   const id = typeof b.pane_id === 'string' ? b.pane_id : ''
   if (typeof b.text === 'string' && b.text.trim()) {
-    // A malformed ID is refused before this note, as coreSend would (key-only input ignores it).
-    suppliedClientId(b.client_id)
+    // Only text with a single Enter is a message (coreInput): a malformed ID is refused before this
+    // note, as coreSend would. Other keys stay 'unsupported', and key-only input ignores the ID.
+    if (Array.isArray(b.keys) && b.keys.length === 1 && b.keys[0] === 'enter') suppliedClientId(b.client_id)
     userWrote(findPane(id)?.coreAddress)
   }
   return coreInput({ ...base, refresh: () => { if (id) coreScreens().keyed(id); base.refresh() } }, b)

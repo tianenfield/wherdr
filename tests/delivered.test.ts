@@ -233,6 +233,18 @@ describe('delivered: coreSend with the app id', () => {
     expect(t.d.delivered!.ids('m/t1')).toEqual([])
   })
 
+  it('still refuses a repeat long message to an installing Codex with no ID: the held queue is unchanged', async () => {
+    const t = deps()
+    t.d.held = { find: () => undefined, hold: vi.fn() }
+    t.d.pane = id => ({ id, workspace: 'w1', coreAddress: `m/${id}`, agent: 'codex', installing: true }) as Pane
+    t.d.delivered!.record('m/t1', 'w-first', LONG)
+    for (const id of [{}, { client_id: null }]) {
+      await expect(coreSend(t.d, { pane_id: 't1', text: LONG, ...id }, { holdWhileInstalling: true })).rejects.toMatchObject({ code: 'already_sent' })
+    }
+    expect(t.d.held.hold).not.toHaveBeenCalled()
+    expect(t.sends).toEqual([])
+  })
+
   it('keeps key-only input working whatever client_id it carries', async () => {
     const t = deps()
     const calls: unknown[] = []
