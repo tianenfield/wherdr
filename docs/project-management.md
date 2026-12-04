@@ -1111,10 +1111,10 @@ number steps again.
 | --- | --- | --- |
 | `started` | the task's first step starts | |
 | `blocked` | a started task starts waiting (a task that never started tells nothing: it waits for the engine, and it can be removed) | `on: owner`: `question`, `permission` or `auth` (its agent asks), `review` (a step ends with you), `timeout`, `rounds`, `action` (an engine action failed), `stopped`, `waiting`; `on: dependency`: `task` (it waits for another task or repository), `room` (paused for room on its machine) |
-| `unblocked` | the wait ends, for any reason, including the task ending, or its cause changes | the same `on` and `cause` as the `blocked` it ends |
-| `decided` | you decide | `decision: approved` (Accept) or `sent_back` |
+| `unblocked` | the wait ends, for any reason, including the task ending, or its cause or step changes | the same `on`, `cause` and `step` as the `blocked` it ends |
+| `decided` | you or a coordinator decide, as the step engine records it with the move | `decision`: `approved` (your Accept at any gate of yours, with or without a merge), `sent_back`, or the choice made after the review rounds (`pass`, `round`, `worker`, `reviewer`, `split`, `swap`, `abandon`); `by`: `user` or `coordinator`. `step` is the step decided on |
 | `failed` | the task fails | `cause: abandoned` (ended without a merge, an archive of a stopped task included) or `action` |
-| `done` | the task ends | `cause: merged`, or `marked` (*Mark done*, finished where it stood) |
+| `done` | the task ends | `cause: merged` (a merge step succeeded, or its PR was merged and said so), `marked` (*Mark done*, finished where it stood), or `completed` (the workflow ended with no merge, as the default workflow's does) |
 
 Every wait and every end is an edge, so a task that is blocked and unblocked
 five times has five pairs, each with its cause; *On state change* tells each of
@@ -1125,7 +1125,10 @@ order: `started`, `decided`, `unblocked`, `blocked`, `failed`, `done`. An
 action that fails is both `failed` and the `blocked` (`action`) that follows;
 a stop is a `blocked` (`stopped`), and its resume the `unblocked`. A wait whose
 cause changes while it lasts (a question, then a stop) ends and begins again:
-an `unblocked`, then a `blocked` with the new cause.
+an `unblocked`, then a `blocked` with the new cause. So does a move from one of
+your gates to the next, even with the same cause: the `step` differs. A task
+that ends, *Mark done* included, ends every wait it had, a task parked on
+another task too.
 
 **Identity and order.** `seq` is the event's identity: a number, unique on this
 install, never given twice, always above every earlier one, and never below
@@ -1171,19 +1174,28 @@ cannot be complete, in `gap`, and still returns what it has:
 
 - `retention` (`through: <seq>`): a task dropped events after your cursor.
   Events up to `through` may be missing.
+- `lost`: an event after your cursor is missing from the chain. Each event
+  records the `seq` committed just before it (on any task), so a task file
+  removed, or put back from an older copy, leaves a link that points at nothing.
+  Events after it may be missing; nothing says how many.
 - `reset`: the cursor is from another install's history (data folder replaced).
   The answer is the newest events, as with no cursor.
 - `ahead`: the cursor is past the newest event: history was removed (a task
   file deleted, a data folder restored from an older copy). The answer is the
-  newest events. wherdr only sees this while the cursor is past what is left:
-  a task file deleted outside wherdr, with later events still stored, cannot be
-  noticed. wherdr itself deletes only a task that never started, and such a
-  task has no events.
+  newest events. wherdr itself deletes only a task that never started, and
+  such a task has no events.
 
 A consumer that sees `gap` reads the board (`GET /api/pm/board`) for where the
 tasks stand now, then goes on from the `next` of that answer. wherdr says
-*gap* whenever it can tell that events are missing; it cannot tell about files
-removed behind its back.
+*gap* whenever it can tell that events are missing. It cannot tell when the
+newest events are the ones lost (nothing later points at them), nor when a
+whole data folder goes back to an older copy and carries on: a consumer that
+read events the copy never had holds events that did not happen. Both need a
+signal kept outside the task files. The smallest ways to get one are a
+high-water record saved before each task write (a second file, so not atomic
+with it, and a crash between the two would raise false alarms), or a
+generation number changed by an install-level restore step; neither is built
+here.
 
 **What this promises, and what it does not.** Every transition wherdr saved
 (the task file was replaced) and still retains is replayed, in order, with the

@@ -9,7 +9,8 @@ import { createPmStore } from '../server/utils/pmStore'
 import { checkClient, gateDecision, netContext } from '../server/utils/network'
 import { coreRouteAllowed } from '../shared/coreRoutes'
 import { publicTask, type Task } from '../shared/pm/run'
-import type { StepState } from '../shared/pm/steps'
+import { initialState, onEvent, planSteps, type StepEvent, type StepState } from '../shared/pm/steps'
+import type { Template } from '../shared/pm/workflow'
 import { EVENTS_MAX_LIMIT, MAX_TASK_EVENTS, cursorOf, limitOf, readCursor, taskEventDrafts, type EventsPage } from '../shared/pm/taskEvents'
 
 const step = (s: Partial<StepState> = {}): StepState => ({ at: 0, started: true, proofs: {}, rounds: {}, ...s })
@@ -27,17 +28,18 @@ describe('taskEventDrafts: the transitions a write makes', () => {
     expect(kinds(task({ step: step() }), waiting(task({ step: step() }), 'auth'))).toEqual(['blocked:owner:auth'])
     expect(kinds(task({ step: step() }), task({ step: step({ yourTurn: { reason: 'user', badge: 'Review' } }) }))).toEqual(['blocked:owner:review'])
     expect(kinds(task({ step: step() }), task({ step: step(), state: 'waiting', stopped: { by: 'user', why: 'x', at: 1 } }))).toEqual(['blocked:owner:stopped'])
-    // The user's decisions: their accept, their send-back.
+    // The owner's decision is the step engine's own record (steps.ts onEvent), carried in the write of the move it caused.
     const review = task({ step: step({ yourTurn: { reason: 'user', badge: 'Review' } }) })
-    expect(kinds(review, task({ step: step({ approved: { by: 'user', at: 5 } }) }))).toEqual(['decided:approved', 'unblocked:owner:review'])
-    expect(kinds(review, task({ step: step({ lastBack: { note: 'n', at: 6 } }) }))).toEqual(['decided:sent_back', 'unblocked:owner:review'])
+    expect(kinds(review, task({ step: step({ at: 1, decided: { n: 1, decision: 'approved', by: 'user', at: 5 }, yourTurn: { reason: 'user', badge: 'Sign' } }) })))
+      .toEqual(['decided:approved', 'unblocked:owner:review', 'blocked:owner:review'])
     // A failed action fails and waits for the user; the end is done, failed or marked.
     expect(kinds(task({ step: step() }), task({ step: step({ yourTurn: { reason: 'action', badge: 'b', error: 'e' } }) }))).toEqual(['blocked:owner:action', 'failed:action'])
-    expect(kinds(task({ step: step() }), task({ step: step({ done: true }) }))).toEqual(['done:merged'])
+    expect(kinds(task({ step: step() }), task({ step: step({ done: true }) }))).toEqual(['done:completed'])
+    expect(kinds(task({ step: step() }), task({ step: step({ done: true, merged: true }) }))).toEqual(['done:merged'])
     expect(kinds(task({ step: step() }), task({ step: step({ done: true, markedDone: true }) }))).toEqual(['done:marked'])
     expect(kinds(task({ step: step() }), task({ step: step({ done: true, abandoned: true }) }))).toEqual(['failed:abandoned'])
     // Finishing while it waited ends the wait first.
-    expect(kinds(waiting(task({ step: step() })), task({ step: step({ done: true }) }))).toEqual(['unblocked:owner:question', 'done:merged'])
+    expect(kinds(waiting(task({ step: step() })), task({ step: step({ done: true }) }))).toEqual(['unblocked:owner:question', 'done:completed'])
   })
 
   it('tells a task parked on another task or for room, and its return', () => {
@@ -113,7 +115,8 @@ describe('the store keeps them with the task, and replays them', () => {
     ] }))
   }
   const read = (s: Awaited<ReturnType<typeof open>>['store'], after?: string, limit?: string) => s.taskEvents({ cursor: after, limit }) as Promise<EventsPage>
-  const brief = (p: EventsPage) => p.events.map(e => `${e.shown}:${e.kind}${e.cause ? `:${e.cause}` : ''}`)
+  const brief = (p: EventsPage) => p.events.map(e => `${e.shown}:${e.kind}${e.cause ?? e.decision ? `:${e.cause ?? e.decision}` : ''}`)
+  const stepped = (p: EventsPage) => p.events.map(e => `${e.kind}${e.cause ?? e.decision ? `:${e.cause ?? e.decision}` : ''}@${e.step}`)
 
   it('shows why the records a task already has are not enough: marks lose the cause, stateChanges tell each once', async () => {
     const { store } = await open()
@@ -177,7 +180,7 @@ describe('the store keeps them with the task, and replays them', () => {
     expect(all.map(e => e.seq)).toEqual([...new Set(all.map(e => e.seq))].sort((x, y) => x - y)) // ascending, no duplicate
     expect(brief({ events: all } as EventsPage)).toEqual([
       ...['question', 'permission', 'question'].flatMap((c, i) => [`WEB-1:blocked:${c}`, 'API-1:blocked:auth', `WEB-1:unblocked:${['question', 'permission', 'question'][i]}`, 'API-1:unblocked:auth']),
-      'WEB-1:done:merged',
+      'WEB-1:done:completed',
     ])
     // Ask again from the same place: the same events with the same identities (a consumer drops what it has seen by seq).
     const again = await read(store, first.next, '100')
@@ -311,6 +314,150 @@ describe('the store keeps them with the task, and replays them', () => {
     expect(after.events[0]!.seq).toBeGreaterThan(before.events.at(-1)!.seq)
   })
 
+  // The native entry points: the events come from onEvent's own states, never from a flag the test sets.
+  describe('the native step engine\'s moves', () => {
+    const wf = (steps: unknown[]): Template => ({ id: 'web', version: 1, taskTypes: { simple: { steps } } } as unknown as Template)
+    const work = { id: 'work', holder: 'worker', ends: 'report' }
+    const gate = (id: string) => ({ id, holder: 'none', ends: 'user' })
+    const review = { id: 'review', holder: 'reviewer', ends: 'verdict', sendBack: 'work', rounds: 1 }
+    const merge = { id: 'merge', holder: 'none', ends: 'action', action: { kind: 'github.merge', method: 'squash' } }
+    const major = { id: 'bug', severity: 'major' as const, title: 'Crashes', proof: 'npm test: 1 failed' }
+
+    // A task driven through a workflow by the step engine, saved to the store after each move.
+    async function drive(template: Template) {
+      const { store, install } = await open()
+      await projects(store)
+      const plan = planSteps(template, { type: 'simple' })
+      let t = await store.addTask({ project: 'WEB', title: 'A', type: 'simple' })
+      let state = initialState(), at = 1000
+      return {
+        store, install, plan,
+        state: () => state,
+        events: () => read(store),
+        async move(ev: StepEvent, extra: Partial<Task> = {}) {
+          const r = onEvent(plan, state, ev, at += 10)
+          expect(r.refused).toBeUndefined()
+          state = r.state
+          t = await store.saveTask({ ...t, ...extra, state: 'working', step: state })
+          return read(store)
+        },
+      }
+    }
+
+    it('tells an owner gate accepted with no merge, and the move to the next gate, as two waits and a plain completion', async () => {
+      const d = await drive(wf([work, gate('look'), gate('sign')]))
+      await d.move({ kind: 'start' })
+      await d.move({ kind: 'report', from: 'worker' })
+      await d.move({ kind: 'user' }) // Accept at the first gate: the second has the same cause
+      const page = await d.move({ kind: 'user' }) // Accept at the last: the workflow ends, there is no merge
+      expect(stepped(page)).toEqual([
+        'started@0', 'blocked:review@1',
+        'decided:approved@1', 'unblocked:review@1', 'blocked:review@2',
+        'decided:approved@2', 'unblocked:review@2', 'done:completed@2',
+      ])
+      expect(page.events.filter(e => e.kind === 'decided').map(e => e.by)).toEqual(['user', 'user'])
+    })
+
+    it('says merged only after a merge step succeeded or the PR was merged, and marked for Mark done', async () => {
+      const d = await drive(wf([work, merge]))
+      await d.move({ kind: 'start' })
+      await d.move({ kind: 'report', from: 'worker' }) // the merge action starts
+      expect(brief(await d.move({ kind: 'action-result', ok: true })).at(-1)).toMatch(/:done:merged$/)
+      const closed = await drive(wf([work, gate('look')]))
+      await closed.move({ kind: 'start' })
+      expect(brief(await closed.move({ kind: 'close', pr: 'merged' })).at(-1)).toMatch(/:done:merged$/)
+      const marked = await drive(wf([work, gate('look')]))
+      await marked.move({ kind: 'start' })
+      expect(brief(await marked.move({ kind: 'close', pr: 'closed' })).at(-1)).toMatch(/:done:marked$/)
+      // An action that is not a merge (a push) that succeeds, then the workflow ends: finished, not merged.
+      const push = await drive(wf([work, { id: 'push', holder: 'none', ends: 'action', action: { kind: 'git.push' } }]))
+      await push.move({ kind: 'start' })
+      await push.move({ kind: 'report', from: 'worker' })
+      expect(brief(await push.move({ kind: 'action-result', ok: true })).at(-1)).toMatch(/:done:completed$/)
+      // A failed merge ends nothing and says nothing of a merge.
+      const failed = await drive(wf([work, merge]))
+      await failed.move({ kind: 'start' })
+      await failed.move({ kind: 'report', from: 'worker' })
+      expect(brief(await failed.move({ kind: 'action-result', ok: false, error: 'merge: refused' })).at(-1)).not.toMatch(/:done:/)
+    })
+
+    it('tells the choice made after the review rounds, by whom, and the wait it ends', async () => {
+      const d = await drive(wf([work, review, gate('sign')]))
+      await d.move({ kind: 'start' })
+      await d.move({ kind: 'report', from: 'worker' })
+      await d.move({ kind: 'verdict', from: 'reviewer', findings: [major] }) // round 1: sent back
+      await d.move({ kind: 'report', from: 'worker' })
+      await d.move({ kind: 'verdict', from: 'reviewer', findings: [major] }) // past the rounds: the choice is the owner's
+      expect(d.state().yourTurn?.reason).toBe('rounds')
+      const page = await d.move({ kind: 'decide', by: 'user', choice: 'pass' })
+      expect(stepped(page).filter(x => /^(blocked:rounds|decided|unblocked:rounds)/.test(x))).toEqual(['blocked:rounds@1', 'decided:pass@1', 'unblocked:rounds@1'])
+      expect(page.events.find(e => e.kind === 'decided')).toMatchObject({ decision: 'pass', by: 'user' })
+    })
+
+    it('tells the user\'s send-back of a gate as a decision, and the new gate as a new wait', async () => {
+      const d = await drive(wf([work, gate('look')]))
+      await d.move({ kind: 'start' })
+      await d.move({ kind: 'report', from: 'worker' })
+      const page = await d.move({ kind: 'back', note: 'The button is cut' })
+      expect(stepped(page)).toEqual(['started@0', 'blocked:review@1', 'decided:sent_back@1', 'unblocked:review@1'])
+      expect(JSON.stringify(page)).not.toContain('button')
+    })
+
+    it('ends a parked task\'s dependency wait when it is closed through the native transition', async () => {
+      const d = await drive(wf([work, gate('look')]))
+      const parked = { parked: { on: 'WEB-9', need: 'its endpoint', at: 1, before: [] } }
+      await d.move({ kind: 'start' }, parked)
+      expect(stepped(await d.events())).toEqual(['started@0', 'blocked:task@0'])
+      const page = await d.move({ kind: 'close', pr: 'closed' }, parked) // the parked marker stays on the task, as pmBoard saves it
+      expect(stepped(page)).toEqual(['started@0', 'blocked:task@0', 'unblocked:task@0', 'done:marked@0'])
+    })
+  })
+
+  describe('a chain of events that has lost a link', () => {
+    async function threeEvents() {
+      const { store, install } = await open()
+      await projects(store)
+      const a = await store.addTask({ project: 'WEB', title: 'A', type: 'simple' })
+      const b = await store.addTask({ project: 'API', title: 'B', type: 'simple' })
+      const c = await store.addTask({ project: 'WEB', title: 'C', type: 'simple' })
+      await store.saveTask({ ...a, state: 'working', step: step() }) // 101
+      await store.saveTask({ ...b, state: 'working', step: step() }) // 102
+      await store.saveTask({ ...c, state: 'working', step: step() }) // 103
+      return { store, install, first: (await read(store)).events }
+    }
+
+    it('says so when a file holding an event past the cursor is removed or put back older, never a clean page', async () => {
+      const { store, install, first } = await threeEvents()
+      const cursor = cursorOf(install, first[0]!.seq)
+      expect((await read(store, cursor)).gap).toBeUndefined()
+      const file = path.join(store.files.tasks, 'API-1.json')
+      const copy = await fs.readFile(file, 'utf8')
+      await fs.rm(file) // the file that holds the middle event is lost
+      const lost = await read(createPmStore(dir), cursor)
+      expect(brief(lost)).toEqual(['WEB-2:started'])
+      expect(lost.gap).toEqual({ reason: 'lost' })
+      // A consumer that had already read the lost event is not missing it.
+      expect((await read(createPmStore(dir), cursorOf(install, first[1]!.seq))).gap).toBeUndefined()
+      // The same install restored from an older copy of that file, then written again.
+      await fs.writeFile(file, JSON.stringify({ ...JSON.parse(copy), events: [], marks: undefined }))
+      expect((await read(createPmStore(dir), cursor)).gap).toEqual({ reason: 'lost' })
+    })
+
+    it('still chains after a write that failed, and after a restart', async () => {
+      const { store, install, first } = await threeEvents()
+      const t = (await store.task('WEB-1'))!
+      const fsp = (await import('node:fs')).default.promises
+      vi.spyOn(fsp, 'rename').mockRejectedValueOnce(new Error('killed before the rename'))
+      await expect(store.saveTask(waiting(t))).rejects.toThrow('killed')
+      vi.restoreAllMocks()
+      await store.saveTask(waiting(t)) // told again: its prev is the last event that was saved, not the one that was not
+      await createPmStore(dir).saveTask(working(waiting(t)))
+      const page = await read(createPmStore(dir), cursorOf(install, first[0]!.seq))
+      expect(page.gap).toBeUndefined()
+      expect(brief(page)).toEqual(['API-1:started', 'WEB-2:started', 'WEB-1:blocked:question', 'WEB-1:unblocked:question'])
+    })
+  })
+
   describe('a crash around the write that saves a transition', () => {
     // The task file is replaced by a rename (atomicWrite.ts): the event and the transition
     // are in that one file. A process that dies before it leaves both unsaved, after it both saved.
@@ -330,7 +477,7 @@ describe('the store keeps them with the task, and replays them', () => {
     })
 
     it('after the rename: both saved, told by no notification yet, replayed once, and not again by the retry', async () => {
-      const { store } = await open()
+      const { store, install } = await open()
       await projects(store)
       const told: unknown[] = []
       store.onStateChanges((t, s) => { told.push([t.id, s]) })
@@ -340,6 +487,7 @@ describe('the store keeps them with the task, and replays them', () => {
       told.length = 0
       const fsp = (await import('node:fs')).default.promises, real = fsp.rename.bind(fsp)
       vi.spyOn(fsp, 'rename').mockImplementationOnce(async (from, to) => { await real(from, to); throw new Error('killed after the rename') })
+      const firstSeq = (await read(store)).events[0]!.seq
       await expect(store.saveTask(waiting(started))).rejects.toThrow('killed')
       await new Promise(r => setImmediate(r))
       expect(told).toEqual([]) // the command and notification path never ran: the event is how the consumer learns it
@@ -349,6 +497,11 @@ describe('the store keeps them with the task, and replays them', () => {
       expect(brief(await read(restarted))).toEqual(['WEB-1:started', 'WEB-1:blocked:question'])
       await restarted.saveTask(waiting(started)) // the caller never learned it was saved, and tells it again
       expect(brief(await read(restarted))).toEqual(['WEB-1:started', 'WEB-1:blocked:question'])
+      // The store that saw the write fail goes on from what is on disk: its next event chains to the one the failed write did commit.
+      await store.saveTask(working(waiting(started)))
+      const page = await read(createPmStore(dir), cursorOf(install, firstSeq))
+      expect(page.gap).toBeUndefined()
+      expect(brief(page)).toEqual(['WEB-1:blocked:question', 'WEB-1:unblocked:question'])
     })
 
     it('leaves a half-written file out of the replay', async () => {

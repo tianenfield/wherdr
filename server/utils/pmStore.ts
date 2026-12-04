@@ -266,8 +266,13 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
     // the ones on disk stay, even when a caller's copy is older.
     const drafts = taskEventDrafts(disk, marked)
     if (drafts.length) lastSeq ??= highestSeq(await tasks())
-    const out = withEvents(marked, disk ?? t, drafts, now, () => (lastSeq = stampOf(lastSeq!, now)))
-    await writeJson(path.join(files.tasks, `${t.id}.json`), out)
+    // prev: the last event committed. It moves on only once the file is saved: a save that fails
+    // (even one that failed after the rename) makes the next read it from disk again.
+    let seq = lastSeq ?? 0
+    const out = withEvents(marked, disk ?? t, drafts, now, () => { const prev = seq; seq = stampOf(seq, now); return { seq, prev } })
+    try { await writeJson(path.join(files.tasks, `${t.id}.json`), out) }
+    catch (e) { lastSeq = undefined; throw e }
+    if (drafts.length) lastSeq = seq
     if (states.length && onStates) setImmediate(() => onStates!(out, states))
     return out
   }

@@ -558,7 +558,8 @@ describe('step done', () => {
     // The same state as the sheet's Send back (userSendBack without screenshots).
     await store.saveTask(waiting)
     const sheet = await userSendBack(store, task.id, 'Split the API part')
-    expect(saved.step).toEqual({ ...sheet.step, since: saved.step!.since, lastBack: { ...sheet.step!.lastBack!, at: saved.step!.lastBack!.at } })
+    expect(saved.step).toEqual({ ...sheet.step, since: saved.step!.since, lastBack: { ...sheet.step!.lastBack!, at: saved.step!.lastBack!.at }, decided: { ...sheet.step!.decided!, at: saved.step!.decided!.at } })
+    expect(saved.step!.decided).toMatchObject({ n: 1, decision: 'sent_back', by: 'user' }) // the coordinator relays the user's own send-back
     expect(saved.step).toMatchObject({ at: 0 })
     expect(saved.step!.approved).toBeUndefined()
     expect(saved.log!.at(-1)).toMatchObject({ by: 'coordinator ST', text: expect.stringContaining('on the user\'s message "Make it two tasks"') })

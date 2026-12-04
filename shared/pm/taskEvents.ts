@@ -10,6 +10,7 @@
 // title, a prompt, a log line, a question, an error text, a path or a URL.
 import type { Task } from './run'
 import { waitsForUser } from './times'
+import type { Decided } from './steps'
 
 export const TASK_EVENT_KINDS = ['started', 'blocked', 'unblocked', 'decided', 'done', 'failed'] as const
 export type TaskEventKind = typeof TASK_EVENT_KINDS[number]
@@ -19,15 +20,19 @@ export type TaskEventOn = 'owner' | 'dependency'
 // Why: the words below, nothing else.
 // owner: stopped, question, permission, auth (the agent waits on it), review (a step ends with the user),
 // timeout, rounds, action (a failed engine action), waiting (waiting with no kind).
-// dependency: task, room. failed: abandoned, action. done: merged, marked (marked done where it stood).
+// dependency: task, room. failed: abandoned, action. done: merged (a merge step succeeded, or the PR was merged),
+// marked (marked done where it stood), completed (the workflow ended with no merge).
 export type TaskEventCause = 'stopped' | 'question' | 'permission' | 'auth' | 'review' | 'timeout' | 'rounds' | 'action' | 'waiting'
-  | 'task' | 'room' | 'abandoned' | 'merged' | 'marked'
-export type TaskDecision = 'approved' | 'sent_back'
+  | 'task' | 'room' | 'abandoned' | 'merged' | 'marked' | 'completed'
+// approved, sent_back, or the choice made on a review (pass, round, worker, reviewer, split, swap, abandon).
+export type TaskDecision = Decided['decision']
 
 // seq: the event's identity and place in the order, see stampOf. at: the clock when it was saved.
-// step: the task's step index then (a workflow change can renumber steps).
-export interface TaskEvent { seq: number, at: number, kind: TaskEventKind, step?: number, on?: TaskEventOn, cause?: TaskEventCause, decision?: TaskDecision }
-export type TaskEventDraft = Omit<TaskEvent, 'seq' | 'at'>
+// prev: the seq of the event committed just before it, on any task (0: the first): a read finds a
+// missing one in the chain. step: the task's step index then (a workflow change can renumber steps).
+// by: who decided (decided only).
+export interface TaskEvent { seq: number, prev: number, at: number, kind: TaskEventKind, step?: number, on?: TaskEventOn, cause?: TaskEventCause, decision?: TaskDecision, by?: Decided['by'] }
+export type TaskEventDraft = Omit<TaskEvent, 'seq' | 'prev' | 'at'>
 
 // What a task keeps: its newest events (the rest are dropped, oldest first),
 // and the seq of the newest one dropped (Task.eventsFloor), so a read knows
@@ -36,17 +41,21 @@ export const MAX_TASK_EVENTS = 40
 export const EVENTS_DEFAULT_LIMIT = 50
 export const EVENTS_MAX_LIMIT = 100
 
-// The task is waiting for the user, and why.
-function ownerWait(t: Task | undefined): TaskEventCause | undefined {
-  // A task that never started has no agent and no run: a held one waits for the engine, and the user may remove it
-  // (removeRefusal), so it tells nothing: a removed task's events would leave without a trace.
+// A wait: its cause and the step it is in, so a move from one owner gate to the next is the end of one wait and the start of another.
+interface Wait { cause: TaskEventCause, step?: number }
+// The task is waiting for the user, and why. A task that never started has no agent and no run: a held one waits
+// for the engine, and the user may remove it (removeRefusal), so it tells nothing: a removed task's events would
+// leave without a trace.
+function ownerWait(t: Task | undefined): Wait | undefined {
   if (!t?.step?.started || t.step.done || !waitsForUser(t)) return
-  if (t.stopped) return 'stopped'
-  const r = t.step?.yourTurn?.reason
-  if (r) return r === 'user' ? 'review' : r
-  return t.waitKind ?? 'waiting'
+  const step = t.step.at, r = t.step.yourTurn?.reason
+  if (t.stopped) return { cause: 'stopped', step }
+  if (r) return { cause: r === 'user' ? 'review' : r, step }
+  return { cause: t.waitKind ?? 'waiting', step }
 }
-const dependency = (t: Task | undefined): TaskEventCause | undefined => (t?.parked ? (t.parked.room ? 'room' : 'task') : undefined)
+// Parked on another task or for room. A task that ended waits for nothing: closing a parked task ends its wait.
+const dependency = (t: Task | undefined): Wait | undefined => (t?.parked && !t.step?.done ? { cause: t.parked.room ? 'room' : 'task' } : undefined)
+const same = (a: Wait | undefined, b: Wait | undefined) => a?.cause === b?.cause && a?.step === b?.step
 
 // The events a write makes: the task on disk (none: a new file) to the task
 // written. Each is an edge, so a write that changes none of these makes none,
@@ -57,31 +66,32 @@ export function taskEventDrafts(before: Task | null | undefined, after: Task): T
   const was = before ?? undefined, s = after.step, step = s ? { step: s.at } : {}
   const out: TaskEventDraft[] = []
   if (s?.started && !was?.step?.started) out.push({ kind: 'started', ...step })
-  if (s?.approved && !was?.step?.approved) out.push({ kind: 'decided', ...step, decision: 'approved' })
-  if (s?.lastBack && s.lastBack.at !== was?.step?.lastBack?.at) out.push({ kind: 'decided', ...step, decision: 'sent_back' })
+  // The owner's decision, as the step engine recorded it with the move (steps.ts onEvent).
+  const d = s?.decided
+  if (d && (d.n !== was?.step?.decided?.n || d.at !== was?.step?.decided?.at)) out.push({ kind: 'decided', step: was?.step?.at ?? s.at, decision: d.decision, by: d.by })
   const waits = [['owner', ownerWait], ['dependency', dependency]] as const
-  // A wait whose cause changes (a question, then a stop) ends and begins again, so each
-  // unblocked names the cause of the blocked before it.
+  // A wait whose cause or step changes (a question, then a stop; one owner gate, then the next) ends and begins again,
+  // so each unblocked names the cause and step of the blocked before it.
   for (const [on, of] of waits) {
-    const cause = of(was)
-    if (cause && cause !== of(after)) out.push({ kind: 'unblocked', ...step, on, cause })
+    const w = of(was)
+    if (w && !same(w, of(after))) out.push({ kind: 'unblocked', ...(w.step !== undefined ? { step: w.step } : step), on, cause: w.cause })
   }
   for (const [on, of] of waits) {
-    const cause = of(after)
-    if (cause && cause !== of(was)) out.push({ kind: 'blocked', ...step, on, cause })
+    const w = of(after)
+    if (w && !same(w, of(was))) out.push({ kind: 'blocked', ...(w.step !== undefined ? { step: w.step } : step), on, cause: w.cause })
   }
   const ended = !!s?.done && !was?.step?.done
   if (ended && s?.abandoned) out.push({ kind: 'failed', ...step, cause: 'abandoned' })
   else if (s?.yourTurn?.reason === 'action' && was?.step?.yourTurn?.reason !== 'action') out.push({ kind: 'failed', ...step, cause: 'action' })
-  if (ended && !s?.abandoned) out.push({ kind: 'done', ...step, cause: s?.markedDone ? 'marked' : 'merged' })
+  if (ended && !s?.abandoned) out.push({ kind: 'done', ...step, cause: s?.markedDone ? 'marked' : s?.merged ? 'merged' : 'completed' })
   return out
 }
 
 // The task with its drafts saved as events: each gets the next stamp, the task
 // keeps the newest MAX_TASK_EVENTS and notes the seq of what it dropped.
 // `kept`: the events and floor on disk, which a caller's older copy never replaces.
-export function withEvents(t: Task, kept: Pick<Task, 'events' | 'eventsFloor'>, drafts: TaskEventDraft[], now: number, stamp: () => number): Task {
-  const all = [...(kept.events ?? []), ...drafts.map((d): TaskEvent => ({ seq: stamp(), at: now, ...d }))]
+export function withEvents(t: Task, kept: Pick<Task, 'events' | 'eventsFloor'>, drafts: TaskEventDraft[], now: number, stamp: () => { seq: number, prev: number }): Task {
+  const all = [...(kept.events ?? []), ...drafts.map((d): TaskEvent => ({ ...stamp(), at: now, ...d }))]
   const dropped = all.slice(0, Math.max(0, all.length - MAX_TASK_EVENTS))
   const events = all.slice(dropped.length)
   const floor = dropped.reduce((n, e) => Math.max(n, e.seq), kept.eventsFloor ?? 0)
@@ -119,10 +129,11 @@ export function limitOf(raw: unknown): number {
 }
 
 // What a consumer cannot replay: retention (events the tasks dropped after its
-// cursor, up to seq `through`), reset (its cursor is from another install's
-// history) or ahead (its cursor is past the newest event: history was removed).
-export interface EventsGap { reason: 'retention' | 'reset' | 'ahead', through?: number }
-export interface EventOut { seq: number, at: number, task: string, shown: string, project: string, kind: TaskEventKind, step?: number, on?: TaskEventOn, cause?: TaskEventCause, decision?: TaskDecision }
+// cursor, up to seq `through`), lost (an event after its cursor is missing from the
+// chain: a task file removed or an older copy restored), reset (its cursor is from
+// another install's history) or ahead (its cursor is past the newest event: history was removed).
+export interface EventsGap { reason: 'retention' | 'lost' | 'reset' | 'ahead', through?: number }
+export interface EventOut { seq: number, at: number, task: string, shown: string, project: string, kind: TaskEventKind, step?: number, on?: TaskEventOn, cause?: TaskEventCause, decision?: TaskDecision, by?: Decided['by'] }
 export interface EventsPage {
   v: 1
   readAt: number // when the tasks were read (ms, the server's clock)
@@ -141,7 +152,7 @@ export function replayEvents(tasks: Task[], q: { cursor: ReturnType<typeof readC
   const tip = highestSeq(tasks), floor = tasks.reduce((n, t) => Math.max(n, t.eventsFloor ?? 0), 0)
   const out = ({ e, t }: typeof all[number]): EventOut => {
     const s = ctx.shown(t.id)
-    return { seq: e.seq, at: e.at, task: t.id, shown: s.id, project: s.project, kind: e.kind, ...(e.step !== undefined ? { step: e.step } : {}), ...(e.on ? { on: e.on } : {}), ...(e.cause ? { cause: e.cause } : {}), ...(e.decision ? { decision: e.decision } : {}) }
+    return { seq: e.seq, at: e.at, task: t.id, shown: s.id, project: s.project, kind: e.kind, ...(e.step !== undefined ? { step: e.step } : {}), ...(e.on ? { on: e.on } : {}), ...(e.cause ? { cause: e.cause } : {}), ...(e.decision ? { decision: e.decision } : {}), ...(e.by ? { by: e.by } : {}) }
   }
   const c = q.cursor
   const reason = !c ? undefined : c.install !== ctx.install ? 'reset' : c.seq > tip ? 'ahead' : undefined
@@ -153,8 +164,12 @@ export function replayEvents(tasks: Task[], q: { cursor: ReturnType<typeof readC
     }
   }
   const after = all.filter(x => x.e.seq > c.seq), page = after.slice(0, q.limit)
+  // Each event names the one committed before it. One that is past the cursor, not kept and not dropped by a
+  // task's retention (at or below `floor`) is gone: a file removed, or an older copy of it put back.
+  const kept = new Set(all.map(x => x.e.seq))
+  const lost = after.some(x => x.e.prev > c.seq && x.e.prev > floor && !kept.has(x.e.prev))
   return {
     v: 1, readAt: ctx.now, mode: 'replay', events: page.map(out), next: cursorOf(ctx.install, page.at(-1)?.e.seq ?? c.seq), more: after.length > page.length,
-    ...(floor > c.seq ? { gap: { reason: 'retention' as const, through: floor } } : {}),
+    ...(floor > c.seq ? { gap: { reason: 'retention' as const, through: floor } } : lost ? { gap: { reason: 'lost' as const } } : {}),
   }
 }

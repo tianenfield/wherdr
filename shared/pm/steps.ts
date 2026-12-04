@@ -66,7 +66,13 @@ export interface StepState {
   catchUp?: CatchUp // the PR conflicts with or is behind its base: being updated, one at a time
   caughtUp?: CaughtUp // updated with its base: not the user's turn until GitHub reads the PR clean (caughtUpSettled)
   lookAgain?: LookAgain // why an approval was dropped: shown until the user approves again
+  decided?: Decided // the owner's last decision, set by onEvent in the same write as the move it caused (taskEvents.ts replays it)
+  merged?: true // a merge step (or the user's "it is merged") succeeded: the evidence that its end is a merge, not just a finished workflow
 }
+
+// The user's or the coordinator's decision: n counts them on this step state, so two in a row differ even in one millisecond.
+// decision: approved (a step of theirs accepted), sent_back, or the choice made on a review (verdict.ts Choice).
+export interface Decided { n: number, decision: 'approved' | 'sent_back' | Choice, by: 'user' | 'coordinator', at: number }
 
 // The user's Accept, kept: who, when, at which reviewed commit.
 export interface Approval { by: 'user', at: number, commit?: string }
@@ -305,7 +311,27 @@ function sendBack(plan: PlannedStep[], state: StepState, step: PlannedStep, find
   return s
 }
 
+// What the owner decided with this event, if it moved the task: their Accept (a gate with or without a merge),
+// their send-back, their choice after the rounds. The engine's own re-runs and a refused or unchanged event are not decisions.
+function decisionOf(ev: StepEvent): Pick<Decided, 'decision' | 'by'> | undefined {
+  if (ev.kind === 'user') return ev.engine ? undefined : { decision: 'approved', by: 'user' }
+  if (ev.kind === 'back') return { decision: 'sent_back', by: 'user' }
+  if (ev.kind === 'decide') return { decision: ev.choice, by: ev.by }
+}
+const MERGES = new Set(['github.merge', 'bitbucket.merge', 'git.verify-merged', 'git.land'])
+
+// onEvent stamps what the step engine alone knows and a later reader cannot rebuild: the decision that moved the
+// task (`decided`) and the merge evidence (`merged`).
 export function onEvent(plan: PlannedStep[], state: StepState, ev: StepEvent, now: number): StepResult {
+  const r = applyEvent(plan, state, ev, now)
+  if (r.refused || r.state === state) return r
+  const decision = decisionOf(ev)
+  const merged = (ev.kind === 'action-result' && ev.ok && !ev.later && MERGES.has(plan[state.at]?.action?.kind ?? '')) || (ev.kind === 'close' && ev.pr === 'merged')
+  if (!decision && !merged) return r
+  return { ...r, state: { ...r.state, ...(merged ? { merged: true as const } : {}), ...(decision ? { decided: { n: (state.decided?.n ?? 0) + 1, ...decision, at: now } } : {}) } }
+}
+
+function applyEvent(plan: PlannedStep[], state: StepState, ev: StepEvent, now: number): StepResult {
   const effects: Effect[] = []
   const refuse = (why: string): StepResult => ({ state, effects: [], refused: why })
   const next = () => ({ state: enter(plan, state, state.at + 1, now, effects), effects })
