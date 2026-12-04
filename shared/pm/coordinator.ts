@@ -626,6 +626,11 @@ export const canResume = (program: CoordinatorProgram) => program === 'claude' |
 // Claude and Codex, and omp for a project's coordinator, take the first message
 // as an argument; the others (Alfred on omp too) get it typed once they are ready.
 export const promptAsArg = (program: CoordinatorProgram, key: string) => program === 'claude' || program === 'codex' || (program === 'omp' && key !== MAIN)
+// A command line with its first message as the last argument. Claude's
+// --add-dir takes every word after it as a folder (`--add-dir <directories...>`),
+// the message included: `--` ends its options first.
+export const withFirstMessage = (program: CoordinatorProgram, argv: string[], message: string): string[] =>
+  [...argv, ...(program === 'claude' && argv.includes('--add-dir') ? ['--'] : []), message]
 
 // `wherdr` in the coordinator's folder (bin/, first in its PATH): the project's
 // machine may have no wherdr installed, and a build ships none. sh, base64 and
