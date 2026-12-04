@@ -95,8 +95,9 @@ reading without an account key) keeps a block of its own, titled with the machin
 ## Refresh Codex quotas on demand
 
 An API client can send `POST /api/quotas/refresh` with `Content-Type: application/json` and a
-body such as `{"machine":"machine-a"}`. Use a machine key from wherdr's inventory. The route
-uses the usual network, app-lock and write-origin checks. It attempts a read for that machine
+body of `{"machine":""}` for the local machine. For a remote machine, use its key from wherdr's
+inventory. The `machine` field is required and must be a string. The route uses the usual
+network, app-lock and write-origin checks. It attempts a read for that machine
 when its Codex quota is missing, over an hour old, or has an elapsed window or limit. The machine
 needs a readable recent Codex rollout that identifies the workspace, even without any limits.
 

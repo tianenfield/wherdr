@@ -1,17 +1,31 @@
+import { EventEmitter } from 'node:events'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { PassThrough } from 'node:stream'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { coreRouteAllowed } from '../shared/coreRoutes'
+import { coreState } from '../shared/coreState'
 import { localFs } from '../server/utils/fsx'
 import type { ExecResult, ShellExec } from '../server/utils/fsx'
 import { forgetQuotas, readQuotas } from '../server/utils/quotas'
+import type { QuotaMachine } from '../server/utils/quotas'
 
-const fixture = vi.hoisted(() => ({ machines: [] as unknown[] }))
-vi.mock('../server/utils/coreQuotaMachines', () => ({
-  coreQuotaMachines: async () => fixture.machines,
+const fixture = vi.hoisted(() => ({ machines: [] as QuotaMachine[], local: false, spawn: vi.fn() }))
+vi.mock('node:child_process', async (original) => ({
+  ...await original<typeof import('node:child_process')>(), spawn: fixture.spawn,
 }))
-vi.mock('../server/utils/coreAdminDeps', () => ({ coreAdminDeps: () => ({}) }))
+vi.mock('../server/utils/env', async (original) => ({
+  ...await original<typeof import('../server/utils/env')>(), get HOME() { return home },
+}))
+vi.mock('../server/utils/coreQuotaMachines', async (original) => {
+  const { coreQuotaMachines } = await original<typeof import('../server/utils/coreQuotaMachines')>()
+  return { coreQuotaMachines: async (deps: Parameters<typeof coreQuotaMachines>[0]) =>
+    fixture.local ? coreQuotaMachines(deps) : fixture.machines }
+})
+vi.mock('../server/utils/coreAdminDeps', () => ({
+  coreAdminDeps: () => ({ machines: () => coreState([], [], {}, 'Local').machines }),
+}))
 
 const now = Date.UTC(2026, 11, 2, 12)
 const hour = 3600_000
@@ -49,10 +63,14 @@ function reply(id: string | null = account, used: number | null = 3): ExecResult
   })) }
 }
 
-async function refresh(key = machine) {
+async function refreshBody(body: unknown) {
   const route = (await import('../server/api/quotas/refresh.post')).default as unknown as
-    (event: undefined, body: { machine: string }) => Promise<unknown>
-  return route(undefined, { machine: key })
+    (event: undefined, body: unknown) => Promise<unknown>
+  return route(undefined, body)
+}
+
+function refresh(key = machine) {
+  return refreshBody({ machine: key })
 }
 
 function pendingRead() {
@@ -77,11 +95,45 @@ beforeEach(() => {
 
 afterEach(() => {
   fixture.machines = []
+  fixture.local = false
+  fixture.spawn.mockReset()
   forgetQuotas()
   vi.useRealTimers()
   vi.unstubAllGlobals()
   fs.rmSync(home, { recursive: true, force: true })
 })
+
+it('refreshes the local machine using its empty inventory key', async () => {
+  fixture.local = true
+  rollout()
+  const child = Object.assign(new EventEmitter(), {
+    stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
+  })
+  child.stdin.resume()
+  child.stdin.once('finish', () => {
+    child.stdout.end(reply().stdout)
+    child.emit('close', 0)
+  })
+  fixture.spawn.mockReturnValueOnce(child)
+
+  const result = { outcome: 'refreshed', observation: {
+    at: now, five: { used: 3, resetsAt: now + hour, minutes: 300 }, week: null,
+  } }
+  expect(await refresh('')).toEqual(result)
+  const get = (await import('../server/api/quotas.get')).default
+  expect(await get(undefined as never)).toMatchObject({
+    codex: result.observation, accounts: [{ program: 'codex', machines: [''] }],
+  })
+  expect(fixture.spawn).toHaveBeenCalledTimes(1)
+})
+
+it.each([undefined, null, {}, { machine: null }, { machine: 0 }])(
+  'rejects a missing or non-string machine key in %j', async (body) => {
+    await expect(refreshBody(body)).rejects.toMatchObject({ code: 'bad_machine' })
+    expect(exec).not.toHaveBeenCalled()
+    expect(fixture.spawn).not.toHaveBeenCalled()
+  },
+)
 
 it.each([
   ['stale percentage', { reset: now + hour }],
