@@ -11,6 +11,11 @@ with a parent), at most one push per terminal, turn and kind, only if the state 
 a short settle, and none for an agent currently on screen. Details in
 [herdr-core › Notifications](core.md#notifications).
 
+A push is not a record: one sent while nothing listens is gone. A consumer that was away
+reads what its tasks did from [Task events](project-management.md#task-events-replaying-what-you-missed)
+(`GET /api/pm/events`), which keeps each task's newest transitions, repeated waits included,
+with a cursor. Pushes and their rules are unchanged.
+
 **Do not disturb** (top of Settings → Notifications) stops every push, for this device or for all
 devices, for 1 hour, until 8 am or until turned back on. The server applies it before sending and
 keeps it across restarts (`data/quiet.json` for all devices). While it is on, the agent list

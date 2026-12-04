@@ -236,7 +236,8 @@ its message under the field and keeps what you typed.
 - **On state change**: a shell command run on the project's home machine, in
   its clone, when one of its tasks **starts**, **waits for you**, is **done**,
   or **fails or is stopped** (tick the events you want), to keep an external
-  tracker in sync. Each event runs at most once per task. The facts come as
+  tracker in sync. Each event runs at most once per task (every transition,
+  repeats included, is in [Task events](#task-events-replaying-what-you-missed)). The facts come as
   environment variables, never written into the command line:
   `WHERDR_TASK_ID` (as shown on the card), `WHERDR_TASK_TAG` (the card's ticket
   key, else its first tag), `WHERDR_TASK_TITLE`, `WHERDR_TASK_STATE` (`started`,
@@ -1082,6 +1083,114 @@ or tag and *Show more* for the next page. A tap opens the task's sheet, which sa
 delay starts again. `wherdr pm list` leaves archived tasks out; `wherdr pm list
 --archived` lists only them. Check on GitHub still works on an archived task
 with a PR.
+
+### Task events: replaying what you missed
+
+A push or a command run (*On state change*) reaches only what is listening when
+a task moves. For a consumer that was away, wherdr keeps each task's newest
+transitions with the task itself and serves them from one read, on the same
+API and under the same guard as the board (your tailnet or this computer, and
+the passkey when one is set up): `GET /api/pm/events`. There is no new service,
+queue or store, and no new setting; the pushes and *On state change* work as
+before.
+
+**Where they come from.** Each event is written into the task's own file
+(`Task.events`) in the same atomic write as the change it tells, so a
+transition and its event are saved together or not at all: wherdr never
+reports a move it did not save, and never saves a move without its event. The
+read lists the tasks as stored, between two saves, and answers with `readAt`,
+the server's clock when it read them.
+
+**What an event is.** Metadata only: a kind, a step number and a fixed word
+for the cause, never a title, prompt, question, log line, error text, path or
+link. The step number is the task's step index then; a workflow change can
+number steps again.
+
+| `kind` | When | `on`, `cause`, `decision` |
+| --- | --- | --- |
+| `started` | the task's first step starts | |
+| `blocked` | the task starts waiting | `on: owner`: `question`, `permission` or `auth` (its agent asks), `review` (a step ends with you), `timeout`, `rounds`, `action` (an engine action failed), `stopped`, `waiting`; `on: dependency`: `task` (it waits for another task or repository), `room` (paused for room on its machine) |
+| `unblocked` | the wait ends, for any reason, including the task ending | the same `on` and `cause` as the `blocked` it ends |
+| `decided` | you decide | `decision: approved` (Accept) or `sent_back` |
+| `failed` | the task fails | `cause: abandoned` (ended without a merge, an archive of a stopped task included) or `action` |
+| `done` | the task ends | `cause: merged`, or `marked` (*Mark done*, finished where it stood) |
+
+Every wait and every end is an edge, so a task that is blocked and unblocked
+five times has five pairs, each with its cause; *On state change* tells each of
+its events once per task, and a task's time marks cannot tell a question from
+a stop. A write that changes none of these makes no event (a log line, a
+title, a changed question is not one). The events of one write come in this
+order: `started`, `decided`, `unblocked`, `blocked`, `failed`, `done`. An
+action that fails is both `failed` and the `blocked` (`action`) that follows;
+a stop is a `blocked` (`stopped`), and its resume the `unblocked`.
+
+**Identity and order.** `seq` is the event's identity: a number, unique on this
+install, never given twice, always above every earlier one, and never below
+the clock when it was saved, so events saved in the same millisecond are still
+in a fixed order, and a restart or a deleted task does not bring a number back
+(unless the system clock was set back and the task holding the newest events
+is gone: a cursor then reads as `ahead`). It is not dense: a save that fails
+leaves its number unused. Order by `seq`, not by `at`
+(the clock at the save, which can step back with the system clock). The
+answer is oldest first. A consumer that reads an event twice drops the second
+by its `seq`.
+
+**Reading.**
+
+```text
+GET /api/pm/events                          the newest events and a cursor
+GET /api/pm/events?after=<cursor>&limit=50  the events after that cursor
+```
+
+```json
+{ "v": 1, "readAt": 1767225600000, "mode": "replay",
+  "events": [{ "seq": 1767225540001, "at": 1767225540001, "task": "WEB-3", "shown": "WEB-3", "project": "WEB", "kind": "blocked", "step": 1, "on": "owner", "cause": "question" }],
+  "next": "e1.3f9a0c2b.1767225540001", "more": false }
+```
+
+- `task` is the stored id, stable for good; `shown` and `project` are the task
+  and project key as the board shows them now (a renamed project changes
+  them, not `task`).
+- **No cursor**: `mode: "recent"`, the newest `limit` events (50 by default,
+  100 at most, a larger `limit` is cut to 100, an invalid one is the default) and `next`. `earlier: true` says
+  older ones were kept and not returned. Keep `next`.
+- **A cursor**: `mode: "replay"`, the events after it, at most `limit`, and the
+  `next` to send back. `more: true` means more wait after `next`: ask again at
+  once. Without events, `next` is the cursor you sent. A page is a few KB
+  (100 events stay under 32 KB), whatever the tasks hold. A cursor is opaque:
+  keep it as it came. A malformed one is refused with `bad_input`.
+
+**Retention and gaps.** A task keeps its newest 40 events and notes the newest
+one it dropped; a task file, with its events, stays as long as the task does
+(archiving keeps it). History before this version is not rebuilt: a task
+that was already running tells its next transition. The answer says when it
+cannot be complete, in `gap`, and still returns what it has:
+
+- `retention` (`through: <seq>`): a task dropped events after your cursor.
+  Events up to `through` may be missing.
+- `reset`: the cursor is from another install's history (data folder replaced).
+  The answer is the newest events, as with no cursor.
+- `ahead`: the cursor is past the newest event: history was removed (a task
+  file deleted, a data folder restored from an older copy). The answer is the
+  newest events.
+
+A consumer that sees `gap` reads the board (`GET /api/pm/board`) for where the
+tasks stand now, then goes on from the `next` of that answer. wherdr never
+answers *complete* when it cannot know.
+
+**What this promises, and what it does not.** Every transition wherdr saved
+(the task file was replaced) and still retains is replayed, in order, with the
+same `seq` each time; a read never skips an event saved before it. It is
+**not** exactly-once delivery: a consumer that reads, crashes before it keeps
+`next` and reads again gets the same events, and drops them by `seq`. The
+guarantee is that of the task file's atomic write (a temporary file renamed
+over it): a write cut before the rename leaves the task and its events as they
+were, and the engine's next tick tells the same change again, once; a write cut
+after it leaves both, though the push or command that would follow it never
+ran, which is the case the replay is for. Nothing here goes beyond the disk
+(no `fsync`), so a power cut can lose a rename the system had not flushed.
+One wherdr runs per data folder; the read runs in the same queue as the
+saves. Compare events by `seq`, never by `at`.
 
 ### Board order
 
