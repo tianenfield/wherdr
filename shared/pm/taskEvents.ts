@@ -113,11 +113,11 @@ export function highestSeq(tasks: Pick<Task, 'events' | 'eventsFloor'>[]) {
   return top
 }
 
-// The cursor: which install's history, and the seq of the last event read.
+// The cursor: which history (a generation the store keeps, pmStore.ts eventsGeneration), and the seq of the last event read.
 // Opaque to a consumer: kept and sent back as it came.
 const CURSOR_RE = /^e1\.([0-9a-f]{1,16}|0)\.(\d{1,16})$/
-export const cursorOf = (install: string, seq: number) => `e1.${install || '0'}.${seq}`
-export function readCursor(raw: unknown): { install: string, seq: number } | null | undefined {
+export const cursorOf = (gen: string, seq: number) => `e1.${gen || '0'}.${seq}`
+export function readCursor(raw: unknown): { install: string, seq: number } | null | undefined { // install: the generation
   if (raw === undefined || raw === '') return undefined
   const m = typeof raw === 'string' ? CURSOR_RE.exec(raw) : null
   return m ? { install: m[1]!, seq: Number(m[2]) } : null
@@ -131,7 +131,8 @@ export function limitOf(raw: unknown): number {
 // What a consumer cannot replay: retention (events the tasks dropped after its
 // cursor, up to seq `through`), lost (an event after its cursor is missing from the
 // chain: a task file removed or an older copy restored), reset (its cursor is from
-// another install's history) or ahead (its cursor is past the newest event: history was removed).
+// another history: another install's, or this one's before its folder was replaced by a restore)
+// or ahead (the event its cursor names is not in this history: past the newest, or gone).
 export interface EventsGap { reason: 'retention' | 'lost' | 'reset' | 'ahead', through?: number }
 export interface EventOut { seq: number, at: number, task: string, shown: string, project: string, kind: TaskEventKind, step?: number, on?: TaskEventOn, cause?: TaskEventCause, decision?: TaskDecision, by?: Decided['by'] }
 export interface EventsPage {
@@ -147,7 +148,7 @@ export interface EventsPage {
 
 // The read: the events of `tasks` after `cursor`, a page of at most `limit`.
 // `shown`: a stored task id as the user sees it, and its project's shown key.
-export function replayEvents(tasks: Task[], q: { cursor: ReturnType<typeof readCursor>, limit: number }, ctx: { install: string, now: number, shown: (id: string) => { id: string, project: string } }): EventsPage {
+export function replayEvents(tasks: Task[], q: { cursor: ReturnType<typeof readCursor>, limit: number }, ctx: { gen: string, now: number, shown: (id: string) => { id: string, project: string } }): EventsPage {
   const all = tasks.flatMap(t => (t.events ?? []).map(e => ({ e, t }))).sort((a, b) => a.e.seq - b.e.seq)
   const tip = highestSeq(tasks), floor = tasks.reduce((n, t) => Math.max(n, t.eventsFloor ?? 0), 0)
   const out = ({ e, t }: typeof all[number]): EventOut => {
@@ -155,21 +156,23 @@ export function replayEvents(tasks: Task[], q: { cursor: ReturnType<typeof readC
     return { seq: e.seq, at: e.at, task: t.id, shown: s.id, project: s.project, kind: e.kind, ...(e.step !== undefined ? { step: e.step } : {}), ...(e.on ? { on: e.on } : {}), ...(e.cause ? { cause: e.cause } : {}), ...(e.decision ? { decision: e.decision } : {}), ...(e.by ? { by: e.by } : {}) }
   }
   const c = q.cursor
-  const reason = !c ? undefined : c.install !== ctx.install ? 'reset' : c.seq > tip ? 'ahead' : undefined
+  const kept = new Set(all.map(x => x.e.seq))
+  // A cursor names the last event its consumer read: kept, dropped by a task's retention (at or below `floor`), or
+  // 0 (before any). One that is none of these names an event this history does not have.
+  const reason = !c ? undefined : c.install !== ctx.gen ? 'reset' : c.seq > tip || (c.seq > floor && !kept.has(c.seq)) ? 'ahead' : undefined
   if (!c || reason) {
     const page = all.slice(-q.limit)
     return {
-      v: 1, readAt: ctx.now, mode: 'recent', events: page.map(out), next: cursorOf(ctx.install, page.at(-1)?.e.seq ?? tip), more: false,
+      v: 1, readAt: ctx.now, mode: 'recent', events: page.map(out), next: cursorOf(ctx.gen, page.at(-1)?.e.seq ?? tip), more: false,
       ...(all.length > page.length ? { earlier: true as const } : {}), ...(reason ? { gap: { reason } } : {}),
     }
   }
   const after = all.filter(x => x.e.seq > c.seq), page = after.slice(0, q.limit)
   // Each event names the one committed before it. One that is past the cursor, not kept and not dropped by a
   // task's retention (at or below `floor`) is gone: a file removed, or an older copy of it put back.
-  const kept = new Set(all.map(x => x.e.seq))
   const lost = after.some(x => x.e.prev > c.seq && x.e.prev > floor && !kept.has(x.e.prev))
   return {
-    v: 1, readAt: ctx.now, mode: 'replay', events: page.map(out), next: cursorOf(ctx.install, page.at(-1)?.e.seq ?? c.seq), more: after.length > page.length,
+    v: 1, readAt: ctx.now, mode: 'replay', events: page.map(out), next: cursorOf(ctx.gen, page.at(-1)?.e.seq ?? c.seq), more: after.length > page.length,
     ...(floor > c.seq ? { gap: { reason: 'retention' as const, through: floor } } : lost ? { gap: { reason: 'lost' as const } } : {}),
   }
 }

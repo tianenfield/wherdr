@@ -1178,24 +1178,38 @@ cannot be complete, in `gap`, and still returns what it has:
   records the `seq` committed just before it (on any task), so a task file
   removed, or put back from an older copy, leaves a link that points at nothing.
   Events after it may be missing; nothing says how many.
-- `reset`: the cursor is from another install's history (data folder replaced).
-  The answer is the newest events, as with no cursor.
-- `ahead`: the cursor is past the newest event: history was removed (a task
-  file deleted, a data folder restored from an older copy). The answer is the
-  newest events. wherdr itself deletes only a task that never started, and
-  such a task has no events.
+- `reset`: the cursor is from another history. Each cursor names a *generation*
+  of the data, kept in the data folder's `pm.json` next to the identity of the
+  folder it was made for (its device, inode and birth time). A data folder put
+  back from an older copy by replacing the folder (the update's rollback moves
+  it aside and copies the backup in its place), copied to another disk or
+  host, or one with another install's data, is a different folder: wherdr
+  starts a new generation, and every cursor of the old one reads as `reset`,
+  whatever event it names. The answer is the newest events, as with no cursor.
+- `ahead`: the event the cursor names is not in this history: past the newest
+  event, or gone (a task file deleted, or a copy that does not have it put
+  back in the same folder). The answer is the newest events. wherdr itself
+  deletes only a task that never started, and such a task has no events.
 
 A consumer that sees `gap` reads the board (`GET /api/pm/board`) for where the
 tasks stand now, then goes on from the `next` of that answer. wherdr says
-*gap* whenever it can tell that events are missing. It cannot tell when the
-newest events are the ones lost (nothing later points at them), nor when a
-whole data folder goes back to an older copy and carries on: a consumer that
-read events the copy never had holds events that did not happen. Both need a
-signal kept outside the task files. The smallest ways to get one are a
-high-water record saved before each task write (a second file, so not atomic
-with it, and a crash between the two would raise false alarms), or a
-generation number changed by an install-level restore step; neither is built
-here.
+*gap* whenever it can tell that events are missing or that the cursor belongs
+to another history. A **supported restore** is one that replaces the data
+folder (stop wherdr, move the folder aside, copy the backup in its place):
+old cursors are then invalidated. What cannot be told:
+
+- the newest events lost, with nothing later to point at them;
+- an older copy laid over the same folder, file by file (`cp -a` or `rsync`
+  into it): the folder keeps its identity, so only a consumer whose cursor
+  names an event the copy lacks gets `ahead`; one at an event the copy has
+  sees only what follows, though later events had happened. After such a
+  restore, replace the folder instead, or tell the consumers to start again
+  with no cursor.
+
+Both need a signal kept outside the data folder. The smallest ways to get one
+are a high-water record saved before each task write (a second file, so not
+atomic with it: a crash between the two would raise false alarms), or a
+restore command that changes the generation; neither is built here.
 
 **What this promises, and what it does not.** Every transition wherdr saved
 (the task file was replaced) and still retains is replayed, in order, with the

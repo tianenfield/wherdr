@@ -122,8 +122,28 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
     return run
   }
 
-  const pm = async () => (await readJson<{ enabled?: boolean, install?: string, workflows?: number }>(files.pm)) ?? {}
+  const pm = async () => (await readJson<{ enabled?: boolean, install?: string, workflows?: number, eventsGen?: string, eventsDir?: string }>(files.pm)) ?? {}
   const enabled = async () => (await pm()).enabled === true
+  // The history the task events belong to (taskEvents.ts: it is in every cursor). A restore that puts an older copy of
+  // this folder in its place (the update's rollback moves the folder aside and copies the backup back) brings back the
+  // old pm.json too, so the id kept there is checked against the folder itself: its device, inode and birth time. A
+  // folder that is not the one the id was made for starts a new history, and every cursor of the old one reads as reset.
+  // Called only within the write queue. '0' until the folder exists. A copy made into the same folder, file by file,
+  // keeps its identity and is not seen (the docs say so).
+  let generation: string | undefined
+  async function eventsGeneration() {
+    if (generation) return generation
+    const st = await fs.stat(dir).catch(() => null)
+    if (!st) return '0'
+    const id = `${st.dev}:${st.ino}:${Math.round(st.birthtimeMs)}`
+    const cur = await pm()
+    if (!cur.eventsGen || cur.eventsDir !== id) {
+      const gen = randomUUID().replace(/-/g, '').slice(0, 8)
+      await writeJson(files.pm, { v: 1, ...cur, eventsGen: gen, eventsDir: id })
+      return (generation = gen)
+    }
+    return (generation = cur.eventsGen)
+  }
   const readAll = async <T>(folder: string) => {
     const names = (await fs.readdir(folder).catch(() => [] as string[])).filter(n => n.endsWith('.json')).sort()
     return (await Promise.all(names.map(n => readJson<T>(path.join(folder, n)).catch(() => null)))).filter((x): x is Awaited<T> & {} => !!x)
@@ -440,7 +460,7 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
         const p = list.find(x => x.key === id.slice(0, id.lastIndexOf('-')))
         return { id: shownTaskId(list, id), project: p ? shownKey(p) : id.slice(0, id.lastIndexOf('-')) }
       }
-      return replayEvents(all, { cursor, limit: limitOf(q.limit) }, { install: (await pm()).install ?? '0', now: Date.now(), shown })
+      return replayEvents(all, { cursor, limit: limitOf(q.limit) }, { gen: await eventsGeneration(), now: Date.now(), shown })
     }),
     // A screenshot of the task: `change` gives the task with it, from the task
     // read in the same write (refused: it throws, nothing is kept).

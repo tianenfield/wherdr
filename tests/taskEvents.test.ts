@@ -100,12 +100,13 @@ describe('the cursor and the limit', () => {
 describe('the store keeps them with the task, and replays them', () => {
   let dir = ''
   beforeEach(async () => { dir = await fs.mkdtemp(path.join(os.tmpdir(), 'pm-events-')) })
-  afterEach(async () => { vi.restoreAllMocks(); await fs.rm(dir, { recursive: true, force: true }) })
+  afterEach(async () => { vi.restoreAllMocks(); for (const d of [dir, `${dir}.snap`, `${dir}.aside`]) await fs.rm(d, { recursive: true, force: true }) })
 
   async function open(d = dir) {
     const store = createPmStore(d)
     await store.setEnabled(true)
-    const install = await store.install()
+    // The history a cursor belongs to: the generation the first read hands out.
+    const install = readCursor(((await store.taskEvents({})) as EventsPage).next)!.install
     return { store, install }
   }
   async function projects(store: Awaited<ReturnType<typeof open>>['store']) {
@@ -413,6 +414,56 @@ describe('the store keeps them with the task, and replays them', () => {
     })
   })
 
+  describe('a data folder restored from an older copy', () => {
+    // 101, 102, 103 committed; the copy was made after 101; then the copy is put back and 104 is committed.
+    async function restored(how: 'replace' | 'in place') {
+      const { store, install } = await open()
+      await projects(store)
+      const [a, b, c] = await Promise.all(['WEB', 'API', 'WEB'].map(project => store.addTask({ project, title: 't', type: 'simple' })))
+      await store.saveTask({ ...a!, state: 'working', step: step() })
+      const snap = `${dir}.snap`
+      await fs.cp(dir, snap, { recursive: true, preserveTimestamps: true })
+      await store.saveTask({ ...b!, state: 'working', step: step() })
+      await store.saveTask({ ...c!, state: 'working', step: step() })
+      const seqs = (await read(store)).events.map(e => e.seq)
+      expect(seqs).toHaveLength(3)
+      if (how === 'replace') { // the update's rollback: the folder moved aside, the copy put back in its place
+        await fs.rename(dir, `${dir}.aside`)
+        await fs.cp(snap, dir, { recursive: true, preserveTimestamps: true })
+      } else { // the copy laid over the same folder, file by file
+        for (const f of await fs.readdir(path.join(dir, 'tasks'))) await fs.rm(path.join(dir, 'tasks', f))
+        await fs.cp(snap, dir, { recursive: true, preserveTimestamps: true })
+      }
+      const reopened = createPmStore(dir)
+      const d = await reopened.addTask({ project: 'API', title: 'later', type: 'simple' })
+      await reopened.saveTask({ ...d, state: 'working', step: step() }) // 104
+      return { reopened, install, seqs }
+    }
+
+    it('invalidates every cursor of the old history when the folder is replaced, the one at the copy\'s last event too', async () => {
+      const { reopened, install, seqs } = await restored('replace')
+      for (const seq of [seqs[0]!, seqs[1]!]) {
+        const page = await read(reopened, cursorOf(install, seq))
+        expect(page.gap).toEqual({ reason: 'reset' })
+        expect(page.mode).toBe('recent')
+        expect(page.events.map(e => e.kind)).toEqual(['started', 'started']) // the copy's first event and the new one
+      }
+      // The cursor a consumer gets now belongs to the new history and works.
+      const fresh = await read(reopened)
+      expect((await read(reopened, fresh.next)).gap).toBeUndefined()
+      expect((await read(createPmStore(dir), fresh.next)).gap).toBeUndefined() // and across a restart
+    })
+
+    it('puts back in the same folder: a consumer past the copy is told, one at the copy\'s last event cannot be', async () => {
+      const { reopened, install, seqs } = await restored('in place')
+      expect((await read(reopened, cursorOf(install, seqs[1]!))).gap).toEqual({ reason: 'ahead' }) // its event is not in this history
+      // The documented limit: the cursor at an event the copy has sees only what follows, though 102 and 103 happened.
+      const page = await read(reopened, cursorOf(install, seqs[0]!))
+      expect(page.gap).toBeUndefined()
+      expect(page.events).toHaveLength(1)
+    })
+  })
+
   describe('a chain of events that has lost a link', () => {
     async function threeEvents() {
       const { store, install } = await open()
@@ -436,8 +487,8 @@ describe('the store keeps them with the task, and replays them', () => {
       const lost = await read(createPmStore(dir), cursor)
       expect(brief(lost)).toEqual(['WEB-2:started'])
       expect(lost.gap).toEqual({ reason: 'lost' })
-      // A consumer that had already read the lost event is not missing it.
-      expect((await read(createPmStore(dir), cursorOf(install, first[1]!.seq))).gap).toBeUndefined()
+      // A consumer that had read the lost event itself holds a cursor this history no longer has: told too.
+      expect((await read(createPmStore(dir), cursorOf(install, first[1]!.seq))).gap).toEqual({ reason: 'ahead' })
       // The same install restored from an older copy of that file, then written again.
       await fs.writeFile(file, JSON.stringify({ ...JSON.parse(copy), events: [], marks: undefined }))
       expect((await read(createPmStore(dir), cursor)).gap).toEqual({ reason: 'lost' })
