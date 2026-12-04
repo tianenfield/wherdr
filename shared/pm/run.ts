@@ -19,6 +19,7 @@ import type { Recovery } from './incident'
 import type { Parked } from './park'
 import { uiGuide } from './uiGuide'
 import type { StateEvent } from './onState'
+import type { TaskEvent } from './taskEvents'
 
 // Who made a task: the user (the board, their turn), the coordinator in a
 // wake, an automation, a mission.
@@ -64,6 +65,8 @@ export interface Task {
   specNotes?: SpecNote[] // spec changes added after its description (task note, tell --spec), newest last
   wsFiles?: { names: string[], hash: string, worker?: string } // the workspace instructions files its agents got last (WS_FILES_SCRIPT); worker: the hash its worker got
   marks?: Mark[] // when its step or turn changed, added by the store (times.ts)
+  events?: TaskEvent[] // its newest durable events, each saved in the write of the change it tells (taskEvents.ts); never sent to the browser
+  eventsFloor?: number // the seq of the newest event dropped from events: what a read can no longer replay
   after?: string // tasks of the same project or workspace, comma-separated: this one starts once they are done
   parked?: Parked // its worker said it is blocked on another task or repository (park.ts): no agent, no stall, until that is done
   mergeAfter?: string // tasks of the same project or workspace, comma-separated: its PR merges once they are done (mergeQueue.ts)
@@ -105,7 +108,7 @@ export interface Task {
 }
 
 // A task as the browser gets it: the agent's screenshot key stays on the server.
-export const publicTask = ({ shotToken: _, ...t }: Task): Task => t
+export const publicTask = ({ shotToken: _, events: _e, eventsFloor: _f, ...t }: Task): Task => t
 
 // A PR's address without what follows its number (/files, a slash, an anchor), to compare two.
 export const prUrl = (u: string) => /^(.*\/pull\/\d+)(?:[/?#].*)?$/.exec(u)?.[1]
