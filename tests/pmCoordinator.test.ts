@@ -555,11 +555,15 @@ describe('step done', () => {
     await noteTurn(store, 'ST', 'user', 'Make it two tasks')
     await cli(back, undefined, st)
     const saved = (await store.task(task.id))!
-    // The same state as the sheet's Send back (userSendBack without screenshots).
-    await store.saveTask(waiting)
-    const sheet = await userSendBack(store, task.id, 'Split the API part')
-    expect(saved.step).toEqual({ ...sheet.step, since: saved.step!.since, lastBack: { ...sheet.step!.lastBack!, at: saved.step!.lastBack!.at }, decided: { ...sheet.step!.decided!, at: saved.step!.decided!.at, n: saved.step!.decided!.n } })
-    expect(sheet.step!.decided!.n).toBe(2) // the stale copy saved above did not take the first decision back: the sheet's is the second
+    // The same state as the sheet's Send back (userSendBack without screenshots), on another task in the same state
+    // (the copy of this one saved again would be an older copy, which keeps the step its decision moved it to).
+    const other = await store.addTask({ project: 'ST', title: 'Split', type: 'feature-split' })
+    await store.saveTask({ ...waiting, id: other.id })
+    const sheet = await userSendBack(store, other.id, 'Split the API part')
+    expect(saved.step).toEqual({ ...sheet.step, since: saved.step!.since, lastBack: { ...sheet.step!.lastBack!, at: saved.step!.lastBack!.at }, decided: { ...sheet.step!.decided!, at: saved.step!.decided!.at } })
+    expect(sheet.step!.decided!.n).toBe(1)
+    await store.saveTask(waiting) // an older copy of the first task, from before its send-back: its step stays where the decision put it
+    expect((await store.task(task.id))!.step).toEqual(saved.step)
     expect(saved.step!.decided).toMatchObject({ n: 1, decision: 'sent_back', by: 'user' }) // the coordinator relays the user's own send-back
     expect(saved.step).toMatchObject({ at: 0 })
     expect(saved.step!.approved).toBeUndefined()
