@@ -54,7 +54,7 @@ const every = (name: string, ms: number, fn: (doing: (what: string) => void) => 
 
 export default defineNitroPlugin((nitroApp) => {
   // A project's On state change command, in the background (pmOnState.ts).
-  pmStore().onStateChanges((t, states) => { void runOnState({ ...coreAdminDeps(), store: pmStore() }, t, states).catch(() => {}) })
+  pmStore().onStateChanges((t, states, ids) => { void runOnState({ ...coreAdminDeps(), store: pmStore() }, t, states, ids).catch(() => {}) })
   void repairDoneTasks(pmStore()).catch(() => {})
   // Every 10 s for 5 min, then once a minute until herdr-core answers (said once in the log).
   let tries = 0

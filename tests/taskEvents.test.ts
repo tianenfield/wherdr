@@ -159,7 +159,7 @@ describe('the store keeps them with the task, and replays them', () => {
   const brief = (p: EventsPage) => p.events.map(e => `${e.shown}:${e.kind}${e.cause ?? e.decision ? `:${e.cause ?? e.decision}` : ''}`)
   const stepped = (p: EventsPage) => p.events.map(e => `${e.kind}${e.cause ?? e.decision ? `:${e.cause ?? e.decision}` : ''}@${e.step}`)
 
-  it('shows why the records a task already has are not enough: marks lose the cause, stateChanges tell each once', async () => {
+  it('shows why the records a task already has are not enough: marks lose the cause, stateRan keeps only the latest wait', async () => {
     const { store } = await open()
     await projects(store)
     const t0 = await store.addTask({ project: 'WEB', title: 'Colours', type: 'simple' })
@@ -173,7 +173,7 @@ describe('the store keeps them with the task, and replays them', () => {
     t = await store.saveTask({ ...t, step: step({ done: true, abandoned: true }) })
     // The marks repeat, but a question, a permission and a stop are the same "you" mark, and a failure the same "done" mark as a success.
     expect(t.marks!.map(m => (m.done ? 'done' : m.you ? 'you' : 'work'))).toEqual(['work', 'you', 'work', 'you', 'work', 'you', 'work', 'done'])
-    // The On state change command is told each once per task: the second and third waits are never told.
+    // The On state change command tells started and failed once per task, and a wait each time one begins (stateRan.waits: the latest).
     expect(Object.keys(t.stateRan!).sort()).toEqual(['failed', 'started', 'waits'])
     // The events tell all of it.
     expect(brief(await read(store))).toEqual([

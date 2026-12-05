@@ -236,16 +236,35 @@ its message under the field and keeps what you typed.
 - **On state change**: a shell command run on the project's home machine, in
   its clone, when one of its tasks **starts**, **waits for you**, is **done**,
   or **fails or is stopped** (tick the events you want), to keep an external
-  tracker in sync. Each event runs at most once per task (every transition,
-  repeats included, is in [Task events](#task-events-replaying-what-you-missed)). The facts come as
+  tracker in sync. **Starts**, **done** and **fails or is stopped** run at
+  most once per task. **Waits for you** runs each time the task begins a wait
+  for you: its second and third review, the next gate after an Accept, a
+  question after a permission. The same write again, an unrelated update, a
+  restart, or a task saved before this rule while it waits tell nothing; a stop or a failed action is the
+  *fails or is stopped* event, never a wait; a task that never started (held
+  for memory or a machine) is told its first wait only. A snooze or dismiss in
+  *Tasks to review* changes nothing here: the command follows the task, not
+  what you see (every transition, repeats included, is in
+  [Task events](#task-events-replaying-what-you-missed)). The facts come as
   environment variables, never written into the command line:
   `WHERDR_TASK_ID` (as shown on the card), `WHERDR_TASK_TAG` (the card's ticket
   key, else its first tag), `WHERDR_TASK_TITLE`, `WHERDR_TASK_STATE` (`started`,
   `waits`, `done`, `failed` or `stopped`), `WHERDR_TASK_PR` (its PR's address,
-  else empty) and `WHERDR_PROJECT`. It runs in the background, 30 s at most,
+  else empty), `WHERDR_PROJECT` and `WHERDR_TASK_EVENT`: the `seq` of the
+  [task event](#task-events-replaying-what-you-missed) this change is (a
+  `started`, a `blocked` for a wait or a stop, a `failed`, a `done`), empty when
+  it has none. Two waits with the same text are two events with two `seq`s, so
+  a script that must not act twice on one wait keeps the `WHERDR_TASK_ID` and
+  `WHERDR_TASK_EVENT` pair it handled; a different one is the next decision. It
+  runs in the background, 30 s at most,
   and never holds the task: its exit code and first lines of output go to the
   task's log (*on state change (done): exit 0*), a failure or timeout is logged
-  and never tried again. It runs with your rights on that machine, so only you
+  and never tried again. It is a best-effort attempt, not a delivery
+  guarantee: wherdr runs it once per change after the task is saved, and a
+  restart, a machine that is offline, a timeout or a failure between the save
+  and the run loses it, with no queue and no retry; a script that needs every
+  transition reads [Task events](#task-events-replaying-what-you-missed) with
+  its cursor instead. It runs with your rights on that machine, so only you
   set it here: a coordinator's or Alfred's request to change it is refused.
   Example, a Jira transition (placeholders):
 
@@ -1183,8 +1202,8 @@ bounded retention and explicit, detectable gaps. For that, wherdr keeps each
 task's newest transitions with the task itself and serves them from one read, on the same
 API and under the same guard as the board (your tailnet or this computer, and
 the passkey when one is set up): `GET /api/pm/events`. There is no new service,
-queue or store, and no new setting; the pushes and *On state change* work as
-before.
+queue or store, and no new setting; the pushes work as before, and *On state
+change* tells each wait of yours (see [General](#general)).
 
 **Where they come from.** Each event is written into the task's own file
 (`Task.events`) in the same atomic write as the change it tells, so a
@@ -1209,9 +1228,11 @@ number steps again.
 | `done` | the task ends (a feature closed by its coordinator is not one: it has no step, so it tells nothing) | `cause: merged` (a merge step succeeded, or its PR was merged and said so), `marked` (*Mark done*, finished where it stood), or `completed` (the workflow ended with no merge, as the default workflow's does) |
 
 Every wait and every end is an edge, so a task that is blocked and unblocked
-five times has five pairs, each with its cause; *On state change* tells each of
-its events once per task, and a task's time marks cannot tell a question from
-a stop. A write that changes none of these makes no event (a log line, a
+five times has five pairs, each with its cause; *On state change* tells
+*waits for you* for each of these waits of yours (not a stop or a failed action, which
+are its *fails or is stopped* event, once per task), with the `seq` of the
+`blocked` event in `WHERDR_TASK_EVENT`, and its other events once per task. A
+task's time marks cannot tell a question from a stop. A write that changes none of these makes no event (a log line, a
 title, a changed question is not one). The events of one write come in this
 order: `started`, `decided`, `unblocked`, `blocked`, `failed`, `done`. An
 action that fails is a `blocked` (`action`) and a `failed`, in that order;
@@ -1337,6 +1358,12 @@ never tells an old decision again nor takes the counter back. Two writes that
 each decide from the same state carry the same counter, which cannot be
 ordered: the one saved first is told, the other's decision is not (the store
 has no general lost-update handling, and none is added for this).
+*On state change* follows the task as it is on disk in the same way. An older
+copy that shows the wait the disk already shows tells nothing. One that really
+takes the disk back to work (a lost update, which also records an `unblocked`)
+makes the wait that follows a new `blocked`, so the command can run again for a
+wait you had already been told; its `WHERDR_TASK_EVENT` differs, and the pair
+of `unblocked` and `blocked` is visible in the events.
 
 **Cost.** A read lists every task file, collects their events and sorts them,
 inside the queue that serializes the saves, so a save waits for a read in

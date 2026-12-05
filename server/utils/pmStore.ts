@@ -39,7 +39,7 @@ import type { Automation, AutomationProposal, Mark } from '../../shared/pm/autom
 import { EXAMPLES } from '../../shared/pm/examples'
 import { afterRefusal, subTasks } from '../../shared/pm/feature'
 import { parseRefs } from '../../shared/pm/planRefs'
-import { eventOf, stateChanges, type TaskStateName } from '../../shared/pm/onState'
+import { eventOf, stateChanges, stateEventIds, type StateEventIds, type TaskStateName } from '../../shared/pm/onState'
 import { folderIdentity, highestSeq, keepDecision, limitOf, readCursor, replayEvents, stampOf, taskEventDrafts, withEvents } from '../../shared/pm/taskEvents'
 import { SHARED_FIELDS, backToWorkspace, effectiveProject, followShared, isSharedField, cleanWorkspaceFields, effectiveProjects, liftShared, needsSink, sinkShared, isWorkspace, memberOverrides, ownWorkflow, workflowOverrides, effectiveWorkflow, sharedSetup, workspaceErrors, workspaceOf, workspaceTaskError, removeRefusal } from '../../shared/pm/workspace'
 import type { MapFile } from '../../shared/pm/workspaceMap'
@@ -113,7 +113,7 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
   }
   let queue: Promise<unknown> = Promise.resolve()
   // Told each task's state changes once saved (pmOnState.ts runs the project's command).
-  let onStates: ((t: Task, states: TaskStateName[]) => void) | undefined
+  let onStates: ((t: Task, states: TaskStateName[], ids: StateEventIds) => void) | undefined
   // The highest event seq given out (taskEvents.ts stampOf), read from the tasks at the first event.
   let lastSeq: number | undefined
   const serial = <T>(fn: () => Promise<T>): Promise<T> => {
@@ -295,7 +295,7 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
     try { await writeJson(path.join(files.tasks, `${t.id}.json`), out) }
     catch (e) { lastSeq = undefined; throw e }
     if (drafts.length) lastSeq = seq
-    if (states.length && onStates) setImmediate(() => onStates!(out, states))
+    if (states.length && onStates) setImmediate(() => onStates!(out, states, stateEventIds(states, drafts.length ? (out.events ?? []).slice(-drafts.length) : [])))
     return out
   }
   async function findProject(key: unknown) {
