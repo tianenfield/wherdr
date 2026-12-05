@@ -44,7 +44,12 @@ describe('stateChanges', () => {
   })
 
   it('tells the move from one gate of the owner to the next, and a new cause, as a new wait', () => {
-    expect(stateChanges(review(1), review(2))).toEqual(['waits'])
+    const decided = (n: number) => ({ n, decision: 'approved' as const, by: 'user' as const, at: 5 })
+    const gate = (at: number, n: number) => task({ step: step({ at, decided: decided(n), yourTurn: { reason: 'user', badge: 'Review' } }) })
+    expect(stateChanges(gate(1, 1), gate(2, 2))).toEqual(['waits'])
+    // A workflow edit that renumbers the steps moves a waiting task's gate without a decision: not a new wait.
+    expect(stateChanges(gate(1, 1), gate(2, 1))).toEqual([])
+    expect(stateChanges(review(1), review(2))).toEqual([])
     expect(stateChanges(asks('question'), asks('permission'))).toEqual(['waits'])
     expect(stateChanges(asks('question'), asks('question'))).toEqual([])
   })

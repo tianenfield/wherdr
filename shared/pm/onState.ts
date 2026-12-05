@@ -42,13 +42,16 @@ export function cleanOnState(raw: unknown, errors: WorkflowError[]): OnStateChan
 
 // The task begins a wait for its owner (the user): a wait it was not in, or one whose cause or gate (step) is not the
 // one on disk, the same edge as the durable `blocked` event (taskEvents.ts), so the owner is told each decision
-// opportunity: a second and a third round, the next gate after an Accept. A stop and a failed action are not waits
+// opportunity: a second and a third round, the next gate after an Accept (a decision of the owner between them). A stop and a failed action are not waits
 // here: they are told as stopped and failed. A task that never started has no such record (its agent never ran):
 // only its first wait, as before.
 function waitBegins(was: Task | undefined, after: Task, fired: boolean): boolean {
   if (!after.step?.started) return waitsForUser(after) && !(was && waitsForUser(was)) && !fired
-  const w = ownerWait(after)
-  return !!w && w.cause !== 'stopped' && w.cause !== 'action' && !sameWait(w, ownerWait(was))
+  const w = ownerWait(after), w0 = ownerWait(was)
+  // The same kind of wait at another step index with no decision of the owner since is the workflow's edit renumbering
+  // the steps (replan), not a new decision: the durable events tell it (unblocked, blocked), the command does not.
+  if (w && w0 && w.cause === w0.cause && was?.step?.decided?.n === after.step.decided?.n) return false
+  return !!w && w.cause !== 'stopped' && w.cause !== 'action' && !sameWait(w, w0)
 }
 
 // What a write changed, from the task on disk to the one written: one name

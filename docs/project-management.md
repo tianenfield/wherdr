@@ -240,7 +240,8 @@ its message under the field and keeps what you typed.
   most once per task. **Waits for you** runs each time the task begins a wait
   for you: its second and third review, the next gate after an Accept, a
   question after a permission. The same write again, an unrelated update, a
-  restart, or a task saved before this rule while it waits tell nothing; a stop or a failed action is the
+  restart, a task saved before this rule while it waits, or a workflow edit
+  that only renumbers the steps of a task waiting at the same kind of gate tell nothing; a stop or a failed action is the
   *fails or is stopped* event, never a wait; a task that never started (held
   for memory or a machine) is told its first wait only. A snooze or dismiss in
   *Tasks to review* changes nothing here: the command follows the task, not
