@@ -1087,8 +1087,10 @@ with a PR.
 ### Task events: replaying what you missed
 
 A push or a command run (*On state change*) reaches only what is listening when
-a task moves. For a consumer that was away, wherdr keeps each task's newest
-transitions with the task itself and serves them from one read, on the same
+a task moves. A consumer that was disconnected (an automation, a dashboard, an
+integration) can replay the committed lifecycle transitions it missed, with
+bounded retention and explicit, detectable gaps. For that, wherdr keeps each
+task's newest transitions with the task itself and serves them from one read, on the same
 API and under the same guard as the board (your tailnet or this computer, and
 the passkey when one is set up): `GET /api/pm/events`. There is no new service,
 queue or store, and no new setting; the pushes and *On state change* work as
@@ -1212,6 +1214,11 @@ old cursors are then invalidated. What cannot be told:
   restore, replace the folder instead, or tell the consumers to start again
   with no cursor.
 
+Both need a signal kept outside the data folder. The smallest ways to get one
+are a high-water record saved before each task write (a second file, so not
+atomic with it: a crash between the two would raise false alarms), or a
+restore command that changes the generation; neither is built here.
+
 **After a downgrade.** A wherdr from before this read cannot record events: while
 one runs, no transition is saved as an event, and nothing marks the hole. Its
 task payloads also carry the `events` it finds in the task files, which it does
@@ -1220,11 +1227,6 @@ upgrade, reset every consumer (no cursor) and read the board for where the tasks
 stand; do not trust a cursor taken before the downgrade to be complete. A
 restore of the data folder from a backup is a `reset` on its own. Nothing tracks
 the build's version: no new record is kept for this.
-
-Both need a signal kept outside the data folder. The smallest ways to get one
-are a high-water record saved before each task write (a second file, so not
-atomic with it: a crash between the two would raise false alarms), or a
-restore command that changes the generation; neither is built here.
 
 **What this promises, and what it does not.** Every transition wherdr saved
 (the task file was replaced) and still retains is replayed, in order, with the
@@ -1239,20 +1241,30 @@ ran, which is the case the replay is for. Nothing here goes beyond the disk
 (no `fsync`), so a power cut can lose a rename the system had not flushed.
 One wherdr runs per data folder; the read runs in the same queue as the
 saves. Compare events by `seq`, never by `at`.
+A decision is ordered by its counter, kept with the task: a caller's older copy
+never tells an old decision again nor takes the counter back. Two writes that
+each decide from the same state carry the same counter, which cannot be
+ordered: the one saved first is told, the other's decision is not (the store
+has no general lost-update handling, and none is added for this).
 
 **Cost.** A read lists every task file, collects their events and sorts them,
 inside the queue that serializes the saves, so a save waits for a read in
-progress, and it grows with the events kept (at most 40 per task), not with the
-page asked. A save that tells an event adds one pass over the tasks only the
-first time after a start or a failed save (about 1 ms alone, in the same
-measurements). On a
-development machine, with synthetic histories and the store alone (no HTTP, no
-load), a read at the 95th percentile took under 1 ms for 100 tasks and 1,000
-events, about 3 ms for 500 and 5,000, about 25 ms for 1,000 and 40,000, about
-90 ms for 3,000 and 120,000, and about 0.3 s for 10,000 and 400,000. That is the
-trade-off for keeping no index and no second store: poll a few times a minute,
-not every second, on a large install; a faster read would need an index or a
-journal, which is not built here.
+progress. The cost grows with the events kept (at most 40 per task), not with
+the page asked. Measured on a development machine, with synthetic interleaved
+histories and no HTTP or load:
+
+- *The replay alone* (the collect and sort over tasks already read), 95th
+  percentile of 20 runs: 0.73 ms for 100 tasks and 1,000 events, 2.65 ms for 500
+  and 5,000, 23.64 ms for 1,000 and 40,000, 87.62 ms for 3,000 and 120,000, and
+  316.03 ms for 10,000 and 400,000.
+- *The store* (listing the task files too), 3,000 tasks and 120,000 events: a
+  read took 86.42 ms (warm, 95th percentile) and about 110 ms right after a
+  save; a save alone took 0.92 ms, and one queued behind a read in progress
+  81.39 ms.
+
+That is the trade-off for keeping no index and no second store: poll a few times
+a minute, not every second, on a large install. A faster read would need an
+index or a journal, which is not built here.
 
 ### Board order
 

@@ -87,13 +87,16 @@ export function taskEventDrafts(before: Task | null | undefined, after: Task): T
   return out
 }
 
-// A caller's older copy never takes the owner's decision back: its `step.decided` older than the one on disk is
-// replaced by the disk's (the decision's own time is the mark), so the old decision is not told again and the watermark
-// does not go down. A decision newer than the disk's (a genuine one) stays. Only this record: the rest of a stale copy is
-// the store's existing lost-update behaviour, unchanged.
+// A caller's older copy never takes the owner's decision back. The decision counter (`Decided.n`, which the step engine
+// raises by one with each decision and every later state keeps) orders them: a copy whose `step.decided` is lower than the
+// disk's, or has none, gets the disk's, so the old decision is not told again and the watermark does not go down; a higher
+// one (a genuine next decision, whatever the clock says) stays. Equal counters are not ordered: they are either the same
+// decision or two writes that each made "the next" one from the same state, and the one on disk, committed first, is kept
+// (the other's decision is not told). Only this record: the rest of a stale copy is the store's existing lost-update
+// behaviour, unchanged.
 export function keepDecision(disk: Task | null | undefined, t: Task): Task {
   const was = disk?.step?.decided, now = t.step?.decided
-  if (!was || !t.step || (now && now.at >= was.at)) return t
+  if (!was || !t.step || (now && now.n > was.n)) return t
   return { ...t, step: { ...t.step, decided: was } }
 }
 

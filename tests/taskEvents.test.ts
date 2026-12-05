@@ -11,7 +11,7 @@ import { coreRouteAllowed } from '../shared/coreRoutes'
 import { publicTask, type Task } from '../shared/pm/run'
 import { initialState, onEvent, planSteps, type StepEvent, type StepState } from '../shared/pm/steps'
 import type { Template } from '../shared/pm/workflow'
-import { EVENTS_MAX_LIMIT, MAX_TASK_EVENTS, cursorOf, folderIdentity, limitOf, readCursor, taskEventDrafts, type EventsPage } from '../shared/pm/taskEvents'
+import { EVENTS_MAX_LIMIT, MAX_TASK_EVENTS, cursorOf, folderIdentity, keepDecision, limitOf, readCursor, taskEventDrafts, type EventsPage } from '../shared/pm/taskEvents'
 
 const step = (s: Partial<StepState> = {}): StepState => ({ at: 0, started: true, proofs: {}, rounds: {}, ...s })
 const task = (t: Partial<Task> = {}): Task => ({ id: 'WEB-1', project: 'WEB', title: 'Fix the login', description: '', type: 'simple', state: 'working', createdAt: 1, ...t })
@@ -69,6 +69,42 @@ describe('taskEventDrafts: the transitions a write makes', () => {
     })
     const json = JSON.stringify(taskEventDrafts(task({ step: step() }), secret))
     for (const word of ['alice', 'sk-abc', 'password', 'Badge', 'EACCES', 'prompt text', 'example.com', 'vault']) expect(json).not.toContain(word)
+  })
+})
+
+describe('keepDecision: the decision counter orders a caller\'s copy against the disk', () => {
+  const decided = (n: number, at: number, decision: 'approved' | 'sent_back' = 'approved') => ({ n, at, decision, by: 'user' as const })
+  const withDecision = (d?: ReturnType<typeof decided>) => task({ step: step({ decided: d }) })
+
+  it('keeps the disk\'s decision for a stale copy with a lower counter, even when its time is not older', () => {
+    const disk = withDecision(decided(2, 1000)), stale = withDecision(decided(1, 1000, 'sent_back'))
+    const kept = keepDecision(disk, stale)
+    expect(kept.step?.decided).toEqual(decided(2, 1000))
+    expect(taskEventDrafts(disk, kept).filter(d => d.kind === 'decided')).toEqual([]) // the old one is not told again
+    expect(keepDecision(disk, withDecision()).step?.decided).toEqual(decided(2, 1000)) // nor one with no decision at all
+  })
+
+  it('keeps a genuine next decision whose time is earlier than the disk\'s (the clock stepped back)', () => {
+    const disk = withDecision(decided(2, 1000)), next = withDecision(decided(3, 900))
+    const kept = keepDecision(disk, next)
+    expect(kept.step?.decided).toEqual(decided(3, 900))
+    expect(taskEventDrafts(disk, kept).filter(d => d.kind === 'decided')).toEqual([{ kind: 'decided', step: 0, decision: 'approved', by: 'user' }])
+  })
+
+  it('leaves equal counters to the disk: the same decision tells nothing, a competing one is not told', () => {
+    const disk = withDecision(decided(2, 1000))
+    expect(keepDecision(disk, withDecision(decided(2, 1000))).step?.decided).toEqual(decided(2, 1000))
+    const kept = keepDecision(disk, withDecision(decided(2, 1100, 'sent_back'))) // two writes each made "the second" decision
+    expect(kept.step?.decided).toEqual(decided(2, 1000))
+    expect(taskEventDrafts(disk, kept).filter(d => d.kind === 'decided')).toEqual([])
+  })
+
+  it('has nothing to keep without a decision on disk, and never touches a task with no step', () => {
+    const next = withDecision(decided(1, 5))
+    expect(keepDecision(null, next)).toBe(next)
+    expect(keepDecision(withDecision(), next)).toBe(next)
+    const bare = task()
+    expect(keepDecision(withDecision(decided(2, 1)), bare)).toBe(bare)
   })
 })
 
