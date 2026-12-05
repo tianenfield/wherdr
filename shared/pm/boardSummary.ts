@@ -13,7 +13,7 @@ export const SUMMARY_MAX_PROJECTS = 64
 
 // What a card tells without its sheet. Optional fields are absent when empty, as on the full card.
 // `waitsOnYou` is the board's one rule (board.ts waitsOnYou): a badge, not done, not snoozed or
-// dismissed, and either no agent working or a need only a person meets. `yourTurn` stays when it is
+// dismissed, project management on, and either no agent working or a need only a person meets. `yourTurn` stays when it is
 // hidden, so a consumer can say "snoozed" instead of "nothing".
 export interface SummaryCard {
   id: string // the stored id: stable for good
@@ -65,13 +65,14 @@ export const summaryProject = (p: BoardProject): BoardSummaryProject => ({
 })
 
 // A card as the summary tells it. No agent's live state is known to the server (waitsOnYou's `working`).
-export function summaryCard(c: Card): SummaryCard {
+// enabled: project management is on; off, nothing waits for the user (GET /api/pm/handle lists none), the card says the rest.
+export function summaryCard(c: Card, enabled = true): SummaryCard {
   const status = cardStatus(c)
   return {
     id: c.id, shown: c.shown, project: c.project, ...(c.color ? { color: c.color } : {}), title: c.title, tags: c.tags, links: c.links,
     ...(c.kind ? { kind: c.kind } : {}), ...(c.feature ? { feature: c.feature } : {}),
     column: c.column, phase: c.phase, ...(c.step ? { step: c.step } : {}), holder: c.holder,
-    waitsOnYou: waitsOnYou(c),
+    waitsOnYou: enabled && waitsOnYou(c),
     ...(c.yourTurn ? { yourTurn: c.yourTurn } : {}), ...(c.hidden ? { hidden: c.hidden } : {}),
     ...(c.needsHuman ? { needsHuman: c.needsHuman } : {}), ...(needsPerson(c) ? { needsPerson: true as const } : {}),
     ...(c.userLabel ? { userLabel: c.userLabel } : {}),

@@ -1141,13 +1141,16 @@ counts a task whose agent is working only when it needs a person. A task you
 snoozed or dismissed keeps its `yourTurn` and its `hidden`
 (`{ "kind": "snoozed", "until": … }` or `{ "kind": "dismissed" }`) and has
 `waitsOnYou: false`. A consumer that reads the badge (`yourTurn`) without `hidden`
-counts what you chose not to see.
+counts what you chose not to see. While project management is switched off,
+`GET /api/pm/handle` lists nothing, and so no card has `waitsOnYou: true`; the cards
+and their `yourTurn` stay for inspection.
 
 **Choosing projects.** `projects` is a comma-separated list of project keys (the key
 shown now, a key the project had, or its fixed key, any case); a project named twice
 counts once, and the order of the names changes nothing. The projects are chosen
 before any card is built, so naming one project builds only its cards and reads only
-its workflow. With no `projects`, every project. `archived` counts each named project's
+its workflow. With no `projects`, every project, and the board's whole list: the
+retained tasks of a project that was removed after they were done too. `archived` counts each named project's
 archived tasks, which are never in `cards` (as on the full board;
 `GET /api/pm/archived` lists them).
 

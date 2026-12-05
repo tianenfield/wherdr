@@ -117,12 +117,15 @@ export async function boardSummary(store: PmStore, known: MachineInfo[] = [], na
   }) : projects
   const keys = new Set(chosen.map(p => p.key))
   const readAt = Date.now()
-  const all = boardOrder((await store.tasks()).filter(t => keys.has(t.project)))
+  // Only a filter narrows the tasks: with none, the board's own list, a removed project's retained tasks included.
+  const all = boardOrder(names ? (await store.tasks()).filter(t => keys.has(t.project)) : await store.tasks())
   const templates = await templatesOf(store, keys)
+  // Tasks to handle lists nothing while project management is off: no card waits for the user then.
+  const on = await store.enabled()
   return {
     v: SUMMARY_VERSION, readAt,
     projects: projects.filter(p => keys.has(p.key)).map(p => summaryProject(boardProject(p, templates.get(p.key), known))),
-    cards: (await listedCards(store, boardTasks(all), known)).map(summaryCard),
+    cards: (await listedCards(store, boardTasks(all), known)).map(c => summaryCard(c, on)),
     archived: archivedPer(all),
   }
 }

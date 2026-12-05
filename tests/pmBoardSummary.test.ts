@@ -23,6 +23,7 @@ const { coreRouteAllowed } = await import('../shared/coreRoutes')
 const { seedBoard } = await import('./pmBoardFixture')
 import { SUMMARY_MAX_PROJECTS, parseBoardQuery, summaryCard, type BoardSummary, type SummaryCard } from '../shared/pm/boardSummary'
 import { toHandle, type Board } from '../shared/pm/board'
+import { company } from '../shared/pm/examples'
 
 type Store = ReturnType<typeof createPmStore>
 const small = { store: undefined as unknown as Store, fixture: undefined as unknown as Awaited<ReturnType<typeof seedBoard>> }
@@ -130,7 +131,7 @@ describe('the projects', () => {
     for (const keys of [['WEB'], ['API'], ['OPS'], ['WEB', 'API'], ['API', 'OPS'], ['WEB', 'API', 'OPS']]) {
       const got = await summaryOf({ view: 'summary', projects: keys.join(',') })
       expect(ids(got.cards), keys.join()).toEqual(ids(only(full, keys)))
-      expect(got.cards).toEqual(only(full, keys).map(summaryCard))
+      expect(got.cards).toEqual(only(full, keys).map(c => summaryCard(c)))
       expect(got.projects.map(p => p.key)).toEqual(full.projects.filter(p => keys.includes(p.key)).map(p => p.key))
       expect(got.archived).toEqual(Object.fromEntries(Object.entries(full.archived!).filter(([k]) => keys.includes(k))))
     }
@@ -181,6 +182,53 @@ describe('the projects', () => {
     await boardSummary(large.store, [])
     expect([...new Set(workflow.mock.calls.map(c => c[0]))].sort()).toEqual(['API', 'OPS', 'WEB'])
     workflow.mockRestore()
+  })
+})
+
+describe('what the full board lists without a filter, and what Tasks to handle says while the switch is off', () => {
+  it('lists the retained cards of a removed project and counts its archived tasks, as the full board does', async () => {
+    const store = createPmStore(path.join(dir, 'removed'))
+    await store.setEnabled(true)
+    await store.saveTemplate(company)
+    await fs.writeFile(store.files.projects, JSON.stringify({ v: 1, projects: [
+      { key: 'WEB', name: 'Web', machine: '', path: '/src/web', template: 'company', addedAt: 1 },
+      { key: 'API', name: 'Api', machine: '', path: '/src/api', template: 'company', addedAt: 1 },
+    ] }))
+    const done = { at: 6, started: true, done: true, merged: true, proofs: {}, rounds: {} }
+    for (const [project, archived] of [['WEB', undefined], ['WEB', 5000], ['API', undefined]] as const) {
+      const t = await store.addTask({ project, title: `Finished in ${project}`, type: 'feature' })
+      await store.saveTask({ ...t, state: 'working', step: done, ...(archived ? { archived } : {}) })
+    }
+    await store.removeProject('WEB')
+    open.store = store
+    const full = await board(store)
+    expect(ids(full.cards).sort()).toEqual(['API-1', 'WEB-1']) // the board keeps a removed project's retained task
+    expect(full.archived).toEqual({ WEB: 1 })
+    const got = await summaryOf({ view: 'summary' })
+    expect(ids(got.cards)).toEqual(ids(full.cards))
+    expect(got.cards).toEqual(full.cards.map(c => summaryCard(c)))
+    expect(got.archived).toEqual(full.archived)
+    expect(got.projects.map(p => p.key)).toEqual(['API'])
+    // Naming a project still keeps to it.
+    expect(ids((await summaryOf({ view: 'summary', projects: 'API' })).cards)).toEqual(['API-1'])
+  })
+
+  it('says nothing waits while project management is off, as Tasks to handle does, and keeps the cards', async () => {
+    vi.stubGlobal('defineApi', (h: unknown) => h)
+    const handle = (await import('../server/api/pm/handle.get')).default as unknown as () => Promise<{ id: string }[]>
+    const on = await summaryOf({ view: 'summary' })
+    expect((await handle()).map(c => c.id).sort()).toEqual(on.cards.filter(c => c.waitsOnYou).map(c => c.id).sort())
+    expect(on.cards.filter(c => c.waitsOnYou)).toHaveLength(48)
+    await large.store.setEnabled(false)
+    try {
+      expect(await handle()).toEqual([])
+      const off = await summaryOf({ view: 'summary' })
+      expect(ids(off.cards)).toEqual(ids(on.cards)) // still there to inspect
+      expect(off.cards.some(c => c.waitsOnYou)).toBe(false)
+      expect(off.cards.filter(c => c.yourTurn).length).toBe(on.cards.filter(c => c.yourTurn).length) // what they wait on is still said
+      expect((await summaryOf({ view: 'summary', projects: 'WEB' })).cards.some(c => c.waitsOnYou)).toBe(false)
+    } finally { await large.store.setEnabled(true) }
+    expect((await summaryOf({ view: 'summary' })).cards.filter(c => c.waitsOnYou)).toHaveLength(48)
   })
 })
 
