@@ -11,7 +11,7 @@ import { coreRouteAllowed } from '../shared/coreRoutes'
 import { publicTask, type Task } from '../shared/pm/run'
 import { initialState, onEvent, planSteps, type StepEvent, type StepState } from '../shared/pm/steps'
 import type { Template } from '../shared/pm/workflow'
-import { EVENTS_MAX_LIMIT, MAX_TASK_EVENTS, cursorOf, limitOf, readCursor, taskEventDrafts, type EventsPage } from '../shared/pm/taskEvents'
+import { EVENTS_MAX_LIMIT, MAX_TASK_EVENTS, cursorOf, folderIdentity, limitOf, readCursor, taskEventDrafts, type EventsPage } from '../shared/pm/taskEvents'
 
 const step = (s: Partial<StepState> = {}): StepState => ({ at: 0, started: true, proofs: {}, rounds: {}, ...s })
 const task = (t: Partial<Task> = {}): Task => ({ id: 'WEB-1', project: 'WEB', title: 'Fix the login', description: '', type: 'simple', state: 'working', createdAt: 1, ...t })
@@ -55,6 +55,10 @@ describe('taskEventDrafts: the transitions a write makes', () => {
     // A wait whose cause changes ends and begins again: an unblocked always names the cause of its blocked.
     expect(kinds(waiting(a), waiting(a, 'permission'))).toEqual(['unblocked:owner:question', 'blocked:owner:permission'])
     expect(kinds(waiting(a), waiting(a))).toEqual([]) // the same wait: nothing
+    // A failed action: the wait first, then the failure (the docs' order). A feature its coordinator closes has no step: nothing.
+    const failedAction = { ...a, state: 'waiting' as const, waiting: 'x', step: step({ yourTurn: { reason: 'action' as const, badge: 'b' } }) }
+    expect(kinds(a, failedAction)).toEqual(['blocked:owner:action', 'failed:action'])
+    expect(kinds(task({ kind: 'feature', state: 'working' }), task({ kind: 'feature', state: 'done', closed: { at: 2, by: 'coordinator' } }))).toEqual([])
     // A task that never started (held for memory or a machine) waits for the engine, not for you, and may be removed: nothing.
     const held = task({ state: 'waiting', waiting: 'held', parked: undefined })
     expect(kinds(task({ state: 'todo' }), held)).toEqual([])
@@ -412,6 +416,78 @@ describe('the store keeps them with the task, and replays them', () => {
       const page = await d.move({ kind: 'close', pr: 'closed' }, parked) // the parked marker stays on the task, as pmBoard saves it
       expect(stepped(page)).toEqual(['started@0', 'blocked:task@0', 'unblocked:task@0', 'done:marked@0'])
     })
+
+    const accept = { id: 'merge', holder: 'none', ends: 'user', action: { kind: 'github.merge', method: 'squash' } }
+    const decisions = (p: EventsPage) => p.events.filter(e => e.kind === 'decided').map(e => e.decision)
+
+    it('does not tell a retry of a failed action as a fresh approval', async () => {
+      const d = await drive(wf([work, { id: 'push', holder: 'none', ends: 'action', action: { kind: 'git.push' } }]))
+      await d.move({ kind: 'start' })
+      await d.move({ kind: 'report', from: 'worker' }) // the action starts
+      await d.move({ kind: 'action-result', ok: false, error: 'push: refused' })
+      expect(d.state().yourTurn?.reason).toBe('action')
+      const page = await d.move({ kind: 'user' }) // the owner tries it again
+      expect(d.state().acting).toBeTruthy() // the workflow does what it did: the action runs again
+      expect(d.state().decided).toBeUndefined()
+      expect(decisions(page)).toEqual([])
+      expect(stepped(page)).toContain('failed:action@1') // the failure is told, and nothing says it was approved
+    })
+
+    it('tells the first Accept of a merge as the approval, and not the button pressed again, before or during the catch-up', async () => {
+      const d = await drive(wf([work, accept]))
+      await d.move({ kind: 'start' })
+      await d.move({ kind: 'report', from: 'worker' })
+      await d.move({ kind: 'catch-up', base: 'main', head: 'abc1234' }) // the PR is being updated with its base
+      let page = await d.move({ kind: 'user' }) // the first Accept, while it is
+      expect(decisions(page)).toEqual(['approved'])
+      expect(d.state().decided?.n).toBe(1)
+      const at = d.state().decided!.at
+      page = await d.move({ kind: 'user' }) // pressed again during the catch-up: the workflow keeps its state, and tells nothing new
+      expect(decisions(page)).toEqual(['approved'])
+      expect(d.state().decided).toMatchObject({ n: 1, at })
+      page = await d.move({ kind: 'user' })
+      expect(decisions(page)).toEqual(['approved'])
+      expect(d.state().decided).toMatchObject({ n: 1, at })
+    })
+
+    it('does not tell an old decision again when a caller\'s older copy is saved, nor lower the watermark, and tells the next real one', async () => {
+      const d = await drive(wf([work, gate('a'), gate('b'), gate('c')]))
+      await d.move({ kind: 'start' })
+      await d.move({ kind: 'report', from: 'worker' })
+      await d.move({ kind: 'user' }) // decided 1, at gate a
+      const old = d.state()
+      await d.move({ kind: 'user' }) // decided 2, at gate b
+      const latest = d.state()
+      expect(latest.decided!.n).toBe(2)
+      const onDisk = async () => (await d.store.task('WEB-1'))!
+      // A caller that read the task before the second decision saves its copy.
+      const saved = await d.store.saveTask({ ...(await onDisk()), step: old })
+      expect(saved.step?.decided).toEqual(latest.decided) // the watermark stays where the disk had it
+      expect(decisions(await d.events())).toEqual(['approved', 'approved']) // no third: the first one is not told again
+      // A caller holding no decision at all does the same.
+      await d.store.saveTask({ ...(await onDisk()), step: { ...old, decided: undefined } })
+      expect((await onDisk()).step?.decided).toEqual(latest.decided)
+      expect(decisions(await d.events())).toEqual(['approved', 'approved'])
+      // The engine's state moves on from the real one: its next decision is told, once.
+      const r = onEvent(d.plan, latest, { kind: 'user' }, latest.decided!.at + 10)
+      await d.store.saveTask({ ...(await onDisk()), step: r.state })
+      expect(decisions(await d.events())).toEqual(['approved', 'approved', 'approved'])
+      expect((await onDisk()).step?.decided).toMatchObject({ n: 3 })
+    })
+
+    it('tells the Accept that follows a look-again (the approval was dropped) as a new approval', async () => {
+      const d = await drive(wf([work, accept]))
+      await d.move({ kind: 'start' })
+      await d.move({ kind: 'report', from: 'worker' })
+      await d.move({ kind: 'user' }) // approved
+      expect(d.state().approved).toBeTruthy()
+      // Look again: the approval is dropped (the engine's own move), the owner accepts once more.
+      await d.move({ kind: 'user' }) // acting: the merge is tried
+      await d.move({ kind: 'action-result', ok: false, error: 'interface changed', unapproved: { since: 'abc', head: 'def', files: ['a.ts'] } as never })
+      expect(d.state().approved).toBeUndefined()
+      expect(decisions(await d.move({ kind: 'user' }))).toEqual(['approved', 'approved'])
+      expect(d.state().decided?.n).toBe(2)
+    })
   })
 
   describe('a data folder restored from an older copy', () => {
@@ -452,6 +528,71 @@ describe('the store keeps them with the task, and replays them', () => {
       const fresh = await read(reopened)
       expect((await read(reopened, fresh.next)).gap).toBeUndefined()
       expect((await read(createPmStore(dir), fresh.next)).gap).toBeUndefined() // and across a restart
+    })
+
+    it('names a folder by its inode and birth time: a device number that changed (a reboot, a remount) is the same folder', () => {
+      const st = { dev: 2049, ino: 777, birthtimeMs: 1_700_000_000_123.4 }
+      expect(folderIdentity({ ...st, dev: 51713 })).toBe(folderIdentity(st))
+      expect(folderIdentity({ ...st, dev: 2049n })).toBe(folderIdentity(st)) // a bigint device too
+      expect(folderIdentity({ ...st, ino: 778 })).not.toBe(folderIdentity(st))
+      expect(folderIdentity({ ...st, birthtimeMs: st.birthtimeMs + 5000 })).not.toBe(folderIdentity(st))
+      // No birth time reported: the device and inode stay in it, so a change can only read as another folder (a reset), never the reverse.
+      const bare = { ...st, birthtimeMs: 0 }
+      expect(folderIdentity({ ...bare, dev: 51713 })).not.toBe(folderIdentity(bare))
+      expect(folderIdentity({ ...bare, ino: 778 })).not.toBe(folderIdentity(bare))
+      expect(folderIdentity(bare)).not.toBe(folderIdentity(st))
+    })
+
+    // The folder as the filesystem reports it after a reboot or remount: the same inode and birth time, another device number
+    // (`by` more than before); `birth: false`: a filesystem that reports no birth time.
+    function remounted(by = 7, birth = true) {
+      vi.restoreAllMocks()
+      const real = fs.stat.bind(fs) as (p: string, o?: unknown) => Promise<import('node:fs').Stats>
+      vi.spyOn(fs, 'stat').mockImplementation((async (p: string, o?: unknown) => {
+        const st = await real(p, o)
+        return String(p) === dir ? { ...st, dev: Number(st.dev) + by, ...(birth ? {} : { birthtimeMs: 0 }) } : st
+      }) as never)
+    }
+
+    it('keeps the history when the device number changed under the same folder: the cursor still works', async () => {
+      const { store, install } = await open()
+      await projects(store)
+      const t0 = await store.addTask({ project: 'WEB', title: 'A', type: 'simple' })
+      await store.saveTask({ ...t0, state: 'working', step: step() })
+      const seen = (await read(store)).next
+      remounted()
+      const after = createPmStore(dir)
+      const page = await read(after, seen)
+      expect(page.gap).toBeUndefined()
+      expect(readCursor(page.next)!.install).toBe(install)
+      await after.saveTask(waiting((await after.task('WEB-1'))!))
+      expect(brief(await read(after, seen))).toEqual(['WEB-1:blocked:question'])
+    })
+
+    it('still starts a new history for a folder put in its place, with another device number or none reported', async () => {
+      const { store, install } = await open()
+      await projects(store)
+      const t0 = await store.addTask({ project: 'WEB', title: 'A', type: 'simple' })
+      await store.saveTask({ ...t0, state: 'working', step: step() })
+      const seen = (await read(store)).next
+      const snap = `${dir}.snap`
+      await fs.cp(dir, snap, { recursive: true })
+      await fs.rename(dir, `${dir}.aside`)
+      await fs.cp(snap, dir, { recursive: true })
+      remounted()
+      const page = await read(createPmStore(dir), seen)
+      expect(page.gap).toEqual({ reason: 'reset' })
+      expect(readCursor(page.next)!.install).not.toBe(install)
+    })
+
+    it('with no birth time reported, a changed device reads as another folder: a reset, the safe side', async () => {
+      remounted(0, false)
+      const { store } = await open() // the identity is saved from the device and inode
+      const seen = (await read(store)).next
+      remounted(0, false)
+      expect((await read(createPmStore(dir), seen)).gap).toBeUndefined() // the same device: the same folder
+      remounted(99, false)
+      expect((await read(createPmStore(dir), seen)).gap).toEqual({ reason: 'reset' })
     })
 
     it('puts back in the same folder: a consumer past the copy is told, one at the copy\'s last event cannot be', async () => {

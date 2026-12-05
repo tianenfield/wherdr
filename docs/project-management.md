@@ -1112,9 +1112,9 @@ number steps again.
 | `started` | the task's first step starts | |
 | `blocked` | a started task starts waiting (a task that never started tells nothing: it waits for the engine, and it can be removed) | `on: owner`: `question`, `permission` or `auth` (its agent asks), `review` (a step ends with you), `timeout`, `rounds`, `action` (an engine action failed), `stopped`, `waiting`; `on: dependency`: `task` (it waits for another task or repository), `room` (paused for room on its machine) |
 | `unblocked` | the wait ends, for any reason, including the task ending, or its cause or step changes | the same `on`, `cause` and `step` as the `blocked` it ends |
-| `decided` | you or a coordinator decide, as the step engine records it with the move | `decision`: `approved` (your Accept at any gate of yours, with or without a merge), `sent_back`, or the choice made after the review rounds (`pass`, `round`, `worker`, `reviewer`, `split`, `swap`, `abandon`); `by`: `user` or `coordinator`. `step` is the step decided on |
+| `decided` | you or a coordinator decide, as the step engine records it with the move | `decision`: `approved` (your Accept at any gate of yours, with or without a merge; not the button pressed again once the Accept is kept, nor a retry of an action that failed), `sent_back`, or the choice made after the review rounds (`pass`, `round`, `worker`, `reviewer`, `split`, `swap`, `abandon`); `by`: `user` or `coordinator`. `step` is the step decided on |
 | `failed` | the task fails | `cause: abandoned` (ended without a merge, an archive of a stopped task included) or `action` |
-| `done` | the task ends | `cause: merged` (a merge step succeeded, or its PR was merged and said so), `marked` (*Mark done*, finished where it stood), or `completed` (the workflow ended with no merge, as the default workflow's does) |
+| `done` | the task ends (a feature closed by its coordinator is not one: it has no step, so it tells nothing) | `cause: merged` (a merge step succeeded, or its PR was merged and said so), `marked` (*Mark done*, finished where it stood), or `completed` (the workflow ended with no merge, as the default workflow's does) |
 
 Every wait and every end is an edge, so a task that is blocked and unblocked
 five times has five pairs, each with its cause; *On state change* tells each of
@@ -1122,7 +1122,7 @@ its events once per task, and a task's time marks cannot tell a question from
 a stop. A write that changes none of these makes no event (a log line, a
 title, a changed question is not one). The events of one write come in this
 order: `started`, `decided`, `unblocked`, `blocked`, `failed`, `done`. An
-action that fails is both `failed` and the `blocked` (`action`) that follows;
+action that fails is a `blocked` (`action`) and a `failed`, in that order;
 a stop is a `blocked` (`stopped`), and its resume the `unblocked`. A wait whose
 cause changes while it lasts (a question, then a stop) ends and begins again:
 an `unblocked`, then a `blocked` with the new cause. So does a move from one of
@@ -1130,8 +1130,9 @@ your gates to the next, even with the same cause: the `step` differs. A task
 that ends, *Mark done* included, ends every wait it had, a task parked on
 another task too.
 
-**Identity and order.** `seq` is the event's identity: a number, unique on this
-install, never given twice, always above every earlier one, and never below
+**Identity and order.** `seq` is the event's identity within one history (the
+*generation* a `reset` below starts anew): a number never given twice in it,
+always above every earlier one, and never below
 the clock when it was saved, so events saved in the same millisecond are still
 in a fixed order, and a restart or a deleted task does not bring a number back
 (unless the system clock was set back and the task holding the newest events
@@ -1139,7 +1140,9 @@ is gone: a cursor then reads as `ahead`). It is not dense: a save that fails
 leaves its number unused. Order by `seq`, not by `at`
 (the clock at the save, which can step back with the system clock). The
 answer is oldest first. A consumer that reads an event twice drops the second
-by its `seq`.
+by its `seq`, as long as the history is the same: after a `gap` of `reset` (a
+new generation, whose numbers a restored folder may have given before) it
+forgets what it kept to tell events apart and takes the answer as new.
 
 **Reading.**
 
@@ -1180,7 +1183,10 @@ cannot be complete, in `gap`, and still returns what it has:
   Events after it may be missing; nothing says how many.
 - `reset`: the cursor is from another history. Each cursor names a *generation*
   of the data, kept in the data folder's `pm.json` next to the identity of the
-  folder it was made for (its device, inode and birth time). A data folder put
+  folder it was made for (its inode and birth time, which a reboot or a remount
+  keeps; a filesystem that reports no birth time leaves its device number and
+  inode, and a changed device then reads as another folder: a `reset`, never the
+  reverse). A data folder put
   back from an older copy by replacing the folder (the update's rollback moves
   it aside and copies the backup in its place), copied to another disk or
   host, or one with another install's data, is a different folder: wherdr
@@ -1206,6 +1212,15 @@ old cursors are then invalidated. What cannot be told:
   restore, replace the folder instead, or tell the consumers to start again
   with no cursor.
 
+**After a downgrade.** A wherdr from before this read cannot record events: while
+one runs, no transition is saved as an event, and nothing marks the hole. Its
+task payloads also carry the `events` it finds in the task files, which it does
+not know to leave out. After going back to an older build, and again when you
+upgrade, reset every consumer (no cursor) and read the board for where the tasks
+stand; do not trust a cursor taken before the downgrade to be complete. A
+restore of the data folder from a backup is a `reset` on its own. Nothing tracks
+the build's version: no new record is kept for this.
+
 Both need a signal kept outside the data folder. The smallest ways to get one
 are a high-water record saved before each task write (a second file, so not
 atomic with it: a crash between the two would raise false alarms), or a
@@ -1224,6 +1239,20 @@ ran, which is the case the replay is for. Nothing here goes beyond the disk
 (no `fsync`), so a power cut can lose a rename the system had not flushed.
 One wherdr runs per data folder; the read runs in the same queue as the
 saves. Compare events by `seq`, never by `at`.
+
+**Cost.** A read lists every task file, collects their events and sorts them,
+inside the queue that serializes the saves, so a save waits for a read in
+progress, and it grows with the events kept (at most 40 per task), not with the
+page asked. A save that tells an event adds one pass over the tasks only the
+first time after a start or a failed save (about 1 ms alone, in the same
+measurements). On a
+development machine, with synthetic histories and the store alone (no HTTP, no
+load), a read at the 95th percentile took under 1 ms for 100 tasks and 1,000
+events, about 3 ms for 500 and 5,000, about 25 ms for 1,000 and 40,000, about
+90 ms for 3,000 and 120,000, and about 0.3 s for 10,000 and 400,000. That is the
+trade-off for keeping no index and no second store: poll a few times a minute,
+not every second, on a large install; a faster read would need an index or a
+journal, which is not built here.
 
 ### Board order
 

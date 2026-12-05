@@ -87,6 +87,16 @@ export function taskEventDrafts(before: Task | null | undefined, after: Task): T
   return out
 }
 
+// A caller's older copy never takes the owner's decision back: its `step.decided` older than the one on disk is
+// replaced by the disk's (the decision's own time is the mark), so the old decision is not told again and the watermark
+// does not go down. A decision newer than the disk's (a genuine one) stays. Only this record: the rest of a stale copy is
+// the store's existing lost-update behaviour, unchanged.
+export function keepDecision(disk: Task | null | undefined, t: Task): Task {
+  const was = disk?.step?.decided, now = t.step?.decided
+  if (!was || !t.step || (now && now.at >= was.at)) return t
+  return { ...t, step: { ...t.step, decided: was } }
+}
+
 // The task with its drafts saved as events: each gets the next stamp, the task
 // keeps the newest MAX_TASK_EVENTS and notes the seq of what it dropped.
 // `kept`: the events and floor on disk, which a caller's older copy never replaces.
@@ -112,6 +122,12 @@ export function highestSeq(tasks: Pick<Task, 'events' | 'eventsFloor'>[]) {
   }
   return top
 }
+
+// What a data folder is, to tell it from another one put in its place (a restore): its inode and birth time, which a
+// reboot or a remount does not change (the device number can). A filesystem that reports no birth time leaves the
+// device and inode, which can only say "another folder" too often, never too rarely. Pure: pmStore.ts reads the stat.
+export const folderIdentity = (st: { dev: number | bigint, ino: number | bigint, birthtimeMs: number }) =>
+  st.birthtimeMs > 0 ? `b:${st.ino}:${Math.round(st.birthtimeMs)}` : `d:${st.dev}:${st.ino}`
 
 // The cursor: which history (a generation the store keeps, pmStore.ts eventsGeneration), and the seq of the last event read.
 // Opaque to a consumer: kept and sent back as it came.

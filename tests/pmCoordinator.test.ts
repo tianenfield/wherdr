@@ -558,7 +558,8 @@ describe('step done', () => {
     // The same state as the sheet's Send back (userSendBack without screenshots).
     await store.saveTask(waiting)
     const sheet = await userSendBack(store, task.id, 'Split the API part')
-    expect(saved.step).toEqual({ ...sheet.step, since: saved.step!.since, lastBack: { ...sheet.step!.lastBack!, at: saved.step!.lastBack!.at }, decided: { ...sheet.step!.decided!, at: saved.step!.decided!.at } })
+    expect(saved.step).toEqual({ ...sheet.step, since: saved.step!.since, lastBack: { ...sheet.step!.lastBack!, at: saved.step!.lastBack!.at }, decided: { ...sheet.step!.decided!, at: saved.step!.decided!.at, n: saved.step!.decided!.n } })
+    expect(sheet.step!.decided!.n).toBe(2) // the stale copy saved above did not take the first decision back: the sheet's is the second
     expect(saved.step!.decided).toMatchObject({ n: 1, decision: 'sent_back', by: 'user' }) // the coordinator relays the user's own send-back
     expect(saved.step).toMatchObject({ at: 0 })
     expect(saved.step!.approved).toBeUndefined()

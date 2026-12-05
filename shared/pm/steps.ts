@@ -312,9 +312,11 @@ function sendBack(plan: PlannedStep[], state: StepState, step: PlannedStep, find
 }
 
 // What the owner decided with this event, if it moved the task: their Accept (a gate with or without a merge),
-// their send-back, their choice after the rounds. The engine's own re-runs and a refused or unchanged event are not decisions.
-function decisionOf(ev: StepEvent): Pick<Decided, 'decision' | 'by'> | undefined {
-  if (ev.kind === 'user') return ev.engine ? undefined : { decision: 'approved', by: 'user' }
+// their send-back, their choice after the rounds. The engine's own re-runs and a refused or unchanged event are not decisions,
+// nor is the button pressed again: to retry an action that failed (Your turn: action), or once the Accept is already
+// kept (`approved`: pressed again while the PR is updated with its base, or before it merges).
+function decisionOf(ev: StepEvent, state: StepState): Pick<Decided, 'decision' | 'by'> | undefined {
+  if (ev.kind === 'user') return ev.engine || state.approved || state.yourTurn?.reason === 'action' ? undefined : { decision: 'approved', by: 'user' }
   if (ev.kind === 'back') return { decision: 'sent_back', by: 'user' }
   if (ev.kind === 'decide') return { decision: ev.choice, by: ev.by }
 }
@@ -325,7 +327,7 @@ const MERGES = new Set(['github.merge', 'bitbucket.merge', 'git.verify-merged', 
 export function onEvent(plan: PlannedStep[], state: StepState, ev: StepEvent, now: number): StepResult {
   const r = applyEvent(plan, state, ev, now)
   if (r.refused || r.state === state) return r
-  const decision = decisionOf(ev)
+  const decision = decisionOf(ev, state)
   const merged = (ev.kind === 'action-result' && ev.ok && !ev.later && MERGES.has(plan[state.at]?.action?.kind ?? '')) || (ev.kind === 'close' && ev.pr === 'merged')
   if (!decision && !merged) return r
   return { ...r, state: { ...r.state, ...(merged ? { merged: true as const } : {}), ...(decision ? { decided: { n: (state.decided?.n ?? 0) + 1, ...decision, at: now } } : {}) } }

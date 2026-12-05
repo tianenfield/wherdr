@@ -40,7 +40,7 @@ import { EXAMPLES } from '../../shared/pm/examples'
 import { afterRefusal, subTasks } from '../../shared/pm/feature'
 import { parseRefs } from '../../shared/pm/planRefs'
 import { eventOf, stateChanges, type TaskStateName } from '../../shared/pm/onState'
-import { highestSeq, limitOf, readCursor, replayEvents, stampOf, taskEventDrafts, withEvents } from '../../shared/pm/taskEvents'
+import { folderIdentity, highestSeq, keepDecision, limitOf, readCursor, replayEvents, stampOf, taskEventDrafts, withEvents } from '../../shared/pm/taskEvents'
 import { SHARED_FIELDS, backToWorkspace, effectiveProject, followShared, isSharedField, cleanWorkspaceFields, effectiveProjects, liftShared, needsSink, sinkShared, isWorkspace, memberOverrides, ownWorkflow, workflowOverrides, effectiveWorkflow, sharedSetup, workspaceErrors, workspaceOf, workspaceTaskError, removeRefusal } from '../../shared/pm/workspace'
 import type { MapFile } from '../../shared/pm/workspaceMap'
 import { DATA_DIR } from './env'
@@ -126,8 +126,9 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
   const enabled = async () => (await pm()).enabled === true
   // The history the task events belong to (taskEvents.ts: it is in every cursor). A restore that puts an older copy of
   // this folder in its place (the update's rollback moves the folder aside and copies the backup back) brings back the
-  // old pm.json too, so the id kept there is checked against the folder itself: its device, inode and birth time. A
-  // folder that is not the one the id was made for starts a new history, and every cursor of the old one reads as reset.
+  // old pm.json too, so the id kept there is checked against the folder itself (taskEvents.ts folderIdentity: its inode and
+  // birth time, which a reboot or remount keeps). A folder that is not the one the id was made for starts a new history,
+  // and every cursor of the old one reads as reset.
   // Called only within the write queue. '0' until the folder exists. A copy made into the same folder, file by file,
   // keeps its identity and is not seen (the docs say so).
   let generation: string | undefined
@@ -135,7 +136,7 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
     if (generation) return generation
     const st = await fs.stat(dir).catch(() => null)
     if (!st) return '0'
-    const id = `${st.dev}:${st.ino}:${Math.round(st.birthtimeMs)}`
+    const id = folderIdentity(st)
     const cur = await pm()
     if (!cur.eventsGen || cur.eventsDir !== id) {
       const gen = randomUUID().replace(/-/g, '').slice(0, 8)
@@ -281,7 +282,8 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
     // The events seen stay seen, even when a caller's copy is older.
     const ran = disk?.stateRan || t.stateRan ? { stateRan: { ...disk?.stateRan, ...t.stateRan } } : {}
     const now = Date.now(), m = withMark({ ...t, ...ran }, disk?.marks ?? t.marks, now), states = stateChanges(disk, m)
-    const marked = states.length ? { ...m, stateRan: { ...m.stateRan, ...Object.fromEntries(states.map(x => [eventOf(x), now])) } } : m
+    const marked0 = states.length ? { ...m, stateRan: { ...m.stateRan, ...Object.fromEntries(states.map(x => [eventOf(x), now])) } } : m
+    const marked = keepDecision(disk, marked0)
     // The durable events of this transition go into the same file as the transition (taskEvents.ts):
     // the ones on disk stay, even when a caller's copy is older.
     const drafts = taskEventDrafts(disk, marked)
