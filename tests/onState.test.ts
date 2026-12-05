@@ -8,6 +8,8 @@ import { createPmStore } from '../server/utils/pmStore'
 import { issueToken } from '../server/utils/pmCoordinator'
 import { updateProject } from '../server/utils/pmProject'
 import { runOnState } from '../server/utils/pmOnState'
+import { initialState, onEvent, planSteps, type StepEvent } from '../shared/pm/steps'
+import type { Template } from '../shared/pm/workflow'
 import { stateChanges, type StateEventIds, type TaskStateName } from '../shared/pm/onState'
 import type { Task } from '../shared/pm/run'
 import type { StepState } from '../shared/pm/steps'
@@ -47,9 +49,13 @@ describe('stateChanges', () => {
     const decided = (n: number) => ({ n, decision: 'approved' as const, by: 'user' as const, at: 5 })
     const gate = (at: number, n: number) => task({ step: step({ at, decided: decided(n), yourTurn: { reason: 'user', badge: 'Review' } }) })
     expect(stateChanges(gate(1, 1), gate(2, 2))).toEqual(['waits'])
-    // A workflow edit that renumbers the steps moves a waiting task's gate without a decision: not a new wait.
-    expect(stateChanges(gate(1, 1), gate(2, 1))).toEqual([])
-    expect(stateChanges(review(1), review(2))).toEqual([])
+    // The workflow's edit (replan) says whether it renumbered the steps, which is no new decision, or replaced the gate.
+    expect(stateChanges(gate(1, 1), gate(2, 1), 'renumbered')).toEqual([])
+    expect(stateChanges(gate(1, 1), gate(1, 1), 'replaced')).toEqual(['waits'])
+    expect(stateChanges(gate(1, 1), gate(1, 1))).toEqual([])
+    // A copy older than the disk (its decision counter is behind) never begins a wait.
+    expect(stateChanges(gate(2, 1), gate(1, 0))).toEqual([])
+    expect(stateChanges(gate(2, 1), task({ step: step({ at: 1, yourTurn: { reason: 'user', badge: 'Review' } }) }))).toEqual([])
     expect(stateChanges(asks('question'), asks('permission'))).toEqual(['waits'])
     expect(stateChanges(asks('question'), asks('question'))).toEqual([])
   })
@@ -162,6 +168,55 @@ describe('the On state change command', () => {
     await again.updateTask('CO-2', t => ({ ...t, step: step({ at: 3, yourTurn: { reason: 'user', badge: 'Review' } }) }))
     await settle()
     expect(told.slice(2)).toEqual([['CO-2', ['waits']]])
+  })
+
+  // The step engine's own states, saved to the store with a workflow: gates of the owner after the first step.
+  const flow = (...steps: unknown[]): Template => ({ id: 'co', version: 1, taskTypes: { feature: { steps } } } as unknown as Template)
+  const work = { id: 'work', holder: 'worker', ends: 'report' }
+  const gate = (id: string) => ({ id, holder: 'none', ends: 'user' })
+  async function drive(t: Template, ...evs: StepEvent[]) {
+    await store.saveWorkflow('CO', t)
+    const plan = planSteps(t, { type: 'feature' })
+    let st = initialState(), at = 1000
+    for (const ev of evs) st = onEvent(plan, st, ev, at += 10).state
+    return { plan, step: st }
+  }
+
+  it('does not tell a gate again when an older copy of the task is saved after the owner accepted it', async () => {
+    const { plan, step: atA } = await drive(flow(work, gate('look'), gate('sign')), { kind: 'start' }, { kind: 'report', from: 'worker' })
+    const a = await store.saveTask(task({ step: atA })) // the first gate
+    const atB = onEvent(plan, atA, { kind: 'user' }, 2000).state // Accept: the next gate, decision 1
+    await store.saveTask({ ...a, step: atB })
+    await store.logTask(a, 'engine', 'a log line written from the copy read before the Accept') // the stale write
+    await settle()
+    expect(told.map(([, s]) => s)).toEqual([['started', 'waits'], ['waits']]) // not A, B, A
+    expect(toldIds.map(i => i.waits).filter(Boolean)).toHaveLength(2)
+    // The disk did go back to the first gate (the store's lost update, which its events record); that is no new wait for the command.
+    expect((await store.task('CO-1'))!.events!.filter(e => e.kind === 'blocked')).toHaveLength(3)
+  })
+
+  it('tells a gate the workflow\'s edit replaced, not one it only renumbered', async () => {
+    const first = flow(work, gate('look'), gate('sign'))
+    const { step: atLook } = await drive(first, { kind: 'start' }, { kind: 'report', from: 'worker' })
+    const saved = await store.saveTask(task({ step: atLook }))
+    await settle()
+    expect(told.map(([, s]) => s)).toEqual([['started', 'waits']])
+    // A step added in front: the task still waits at "look", at another index. No new decision to take.
+    await store.saveWorkflow('CO', flow({ id: 'prep', holder: 'worker', ends: 'report' }, work, gate('look'), gate('sign')))
+    await settle()
+    expect((await store.task('CO-1'))!.step!.at).toBe(2)
+    expect(told.map(([, s]) => s)).toEqual([['started', 'waits']])
+    // "look" replaced by another gate of the owner: the task is moved to it, at the same index and with the same cause.
+    await store.saveWorkflow('CO', flow({ id: 'prep', holder: 'worker', ends: 'report' }, work, gate('check'), gate('sign')))
+    await settle()
+    const t = (await store.task('CO-1'))!
+    expect(t.step!.at).toBe(2)
+    expect(told.map(([, s]) => s)).toEqual([['started', 'waits'], ['waits']])
+    // Its event is a blocked of its own: the id the command gets is that event's.
+    const blocked = t.events!.filter(e => e.kind === 'blocked')
+    expect(blocked).toHaveLength(3)
+    expect(toldIds.at(-1)).toEqual({ waits: blocked.at(-1)!.seq })
+    expect(saved.id).toBe('CO-1')
   })
 
   it('keeps an event seen when an older copy of the task is saved', async () => {

@@ -240,8 +240,11 @@ its message under the field and keeps what you typed.
   most once per task. **Waits for you** runs each time the task begins a wait
   for you: its second and third review, the next gate after an Accept, a
   question after a permission. The same write again, an unrelated update, a
-  restart, a task saved before this rule while it waits, or a workflow edit
-  that only renumbers the steps of a task waiting at the same kind of gate tell nothing; a stop or a failed action is the
+  restart, a task saved before this rule while it waits, a copy of the task
+  older than the disk's (it shows again a gate you have since decided), or a
+  workflow edit that only renumbers the steps of a task waiting at the same kind
+  of gate tell nothing; a workflow edit that replaces the gate it waits at with
+  another one of yours is a new wait, even at the same place; a stop or a failed action is the
   *fails or is stopped* event, never a wait; a task that never started (held
   for memory or a machine) is told its first wait only. A snooze or dismiss in
   *Tasks to review* changes nothing here: the command follows the task, not
@@ -1240,7 +1243,12 @@ action that fails is a `blocked` (`action`) and a `failed`, in that order;
 a stop is a `blocked` (`stopped`), and its resume the `unblocked`. A wait whose
 cause changes while it lasts (a question, then a stop) ends and begins again:
 an `unblocked`, then a `blocked` with the new cause. So does a move from one of
-your gates to the next, even with the same cause: the `step` differs. A task
+your gates to the next, even with the same cause: the `step` differs. A
+workflow edit that replaces the step a task waits at by another of your gates
+does the same at the same index (an `unblocked`, then a `blocked`); one that
+only adds or removes an earlier step renumbers it, which the events also tell as
+an `unblocked` and a `blocked` (the `step` differs), and which *On state change*
+does not run for. A task
 that ends, *Mark done* included, ends every wait it had, a task parked on
 another task too.
 
@@ -1360,11 +1368,14 @@ each decide from the same state carry the same counter, which cannot be
 ordered: the one saved first is told, the other's decision is not (the store
 has no general lost-update handling, and none is added for this).
 *On state change* follows the task as it is on disk in the same way. An older
-copy that shows the wait the disk already shows tells nothing. One that really
-takes the disk back to work (a lost update, which also records an `unblocked`)
-makes the wait that follows a new `blocked`, so the command can run again for a
-wait you had already been told; its `WHERDR_TASK_EVENT` differs, and the pair
-of `unblocked` and `blocked` is visible in the events.
+copy that shows the wait the disk already shows tells nothing, and neither does
+one whose decision counter is behind the disk's (a log line written from a copy
+read before your Accept): it cannot begin a wait, so a gate you accepted is not
+told again. The disk does go back to that gate, as the store's lost update
+always did, and its events record it. One that really takes the disk back to
+work makes the wait that follows a new `blocked`, so the command can run again
+for a wait you had already been told; its `WHERDR_TASK_EVENT` differs, and the
+pair of `unblocked` and `blocked` is visible in the events.
 
 **Cost.** A read lists every task file, collects their events and sorts them,
 inside the queue that serializes the saves, so a save waits for a read in

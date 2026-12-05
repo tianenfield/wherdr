@@ -62,7 +62,9 @@ export const sameWait = (a: Wait | undefined, b: Wait | undefined) => a?.cause =
 // and a task that blocks and unblocks again makes a pair each time (the On state change command's
 // waits follow the same edge for the owner, onState.ts; its other events are told once per task). One write's events come in this
 // order: started, decided, unblocked, blocked, failed, done.
-export function taskEventDrafts(before: Task | null | undefined, after: Task): TaskEventDraft[] {
+// replaced: the workflow's edit replaced the task's step by another (replan): a wait of the owner at the same index with the
+// same cause is still another wait, an unblocked and a blocked.
+export function taskEventDrafts(before: Task | null | undefined, after: Task, replaced = false): TaskEventDraft[] {
   const was = before ?? undefined, s = after.step, step = s ? { step: s.at } : {}
   const out: TaskEventDraft[] = []
   if (s?.started && !was?.step?.started) out.push({ kind: 'started', ...step })
@@ -74,11 +76,11 @@ export function taskEventDrafts(before: Task | null | undefined, after: Task): T
   // so each unblocked names the cause and step of the blocked before it.
   for (const [on, of] of waits) {
     const w = of(was)
-    if (w && !sameWait(w, of(after))) out.push({ kind: 'unblocked', ...(w.step !== undefined ? { step: w.step } : step), on, cause: w.cause })
+    if (w && ((replaced && on === 'owner') || !sameWait(w, of(after)))) out.push({ kind: 'unblocked', ...(w.step !== undefined ? { step: w.step } : step), on, cause: w.cause })
   }
   for (const [on, of] of waits) {
     const w = of(after)
-    if (w && !sameWait(w, of(was))) out.push({ kind: 'blocked', ...(w.step !== undefined ? { step: w.step } : step), on, cause: w.cause })
+    if (w && ((replaced && on === 'owner') || !sameWait(w, of(was)))) out.push({ kind: 'blocked', ...(w.step !== undefined ? { step: w.step } : step), on, cause: w.cause })
   }
   const ended = !!s?.done && !was?.step?.done
   if (ended && s?.abandoned) out.push({ kind: 'failed', ...step, cause: 'abandoned' })

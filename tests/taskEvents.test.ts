@@ -55,6 +55,9 @@ describe('taskEventDrafts: the transitions a write makes', () => {
     // A wait whose cause changes ends and begins again: an unblocked always names the cause of its blocked.
     expect(kinds(waiting(a), waiting(a, 'permission'))).toEqual(['unblocked:owner:question', 'blocked:owner:permission'])
     expect(kinds(waiting(a), waiting(a))).toEqual([]) // the same wait: nothing
+    // A workflow edit that replaced the step the task waits at by another gate of the owner: the same cause at the same index is still another wait.
+    expect(taskEventDrafts(waiting(a), waiting(a), true).map(d => [d.kind, d.on, d.cause].join(':'))).toEqual(['unblocked:owner:question', 'blocked:owner:question'])
+    expect(kinds(task({ step: step(), parked: { on: 'WEB-2', need: 'x', at: 1, before: [] } }), task({ step: step(), parked: { on: 'WEB-2', need: 'x', at: 1, before: [] } }))).toEqual([])
     // A failed action: the wait first, then the failure (the docs' order). A feature its coordinator closes has no step: nothing.
     const failedAction = { ...a, state: 'waiting' as const, waiting: 'x', step: step({ yourTurn: { reason: 'action' as const, badge: 'b' } }) }
     expect(kinds(a, failedAction)).toEqual(['blocked:owner:action', 'failed:action'])

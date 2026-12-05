@@ -40,25 +40,32 @@ export function cleanOnState(raw: unknown, errors: WorkflowError[]): OnStateChan
   return command && events.length ? { command, events } : ''
 }
 
+// What a workflow edit did to a started task (server/utils/pmStore.ts replanTasks): 'renumbered' the steps (the task
+// is still at the same step, at another index), or 'replaced' its step by another (moved to the next one it had not passed).
+export type Replan = 'renumbered' | 'replaced'
+
 // The task begins a wait for its owner (the user): a wait it was not in, or one whose cause or gate (step) is not the
 // one on disk, the same edge as the durable `blocked` event (taskEvents.ts), so the owner is told each decision
-// opportunity: a second and a third round, the next gate after an Accept (a decision of the owner between them). A stop and a failed action are not waits
+// opportunity: a second and a third round, the next gate after an Accept. A stop and a failed action are not waits
 // here: they are told as stopped and failed. A task that never started has no such record (its agent never ran):
-// only its first wait, as before.
-function waitBegins(was: Task | undefined, after: Task, fired: boolean): boolean {
+// only its first wait, as before. Not a wait: a copy older than the disk (its decision counter is behind the disk's,
+// see keepDecision), which can only show again a gate the owner has since decided; and a workflow edit that only
+// renumbered the steps (the events tell it as an unblocked and a blocked, the command does not).
+// A gate the edit replaced is one, even at the same index and with the same cause.
+function waitBegins(was: Task | undefined, after: Task, fired: boolean, replan?: Replan): boolean {
   if (!after.step?.started) return waitsForUser(after) && !(was && waitsForUser(was)) && !fired
+  if ((after.step.decided?.n ?? 0) < (was?.step?.decided?.n ?? 0)) return false
   const w = ownerWait(after), w0 = ownerWait(was)
-  // The same kind of wait at another step index with no decision of the owner since is the workflow's edit renumbering
-  // the steps (replan), not a new decision: the durable events tell it (unblocked, blocked), the command does not.
-  if (w && w0 && w.cause === w0.cause && was?.step?.decided?.n === after.step.decided?.n) return false
-  return !!w && w.cause !== 'stopped' && w.cause !== 'action' && !sameWait(w, w0)
+  if (!w || w.cause === 'stopped' || w.cause === 'action') return false
+  if (replan === 'renumbered' && w0?.cause === w.cause) return false
+  return replan === 'replaced' || !sameWait(w, w0)
 }
 
 // What a write changed, from the task on disk to the one written: one name
 // per change (a stop is not also a wait). Started, done and failed or stopped
 // once per task; waits each time a wait begins, so a write that leaves the wait as it was (the same
 // write again, an older copy, a restart, a record from before this rule) tells nothing.
-export function stateChanges(before: Task | null | undefined, after: Task): TaskStateName[] {
+export function stateChanges(before: Task | null | undefined, after: Task, replan?: Replan): TaskStateName[] {
   const was = before ?? undefined, s = after.step, fired = (e: StateEvent) => !!after.stateRan?.[e]
   const out: TaskStateName[] = []
   if (s?.started && !was?.step?.started && !fired('started')) out.push('started')
@@ -67,7 +74,7 @@ export function stateChanges(before: Task | null | undefined, after: Task): Task
   if (ended && !s?.abandoned && !fired('done')) out.push('done')
   else if (after.stopped && !was?.stopped && !fired('failed')) out.push('stopped')
   else if (failedNow && !fired('failed')) out.push('failed')
-  else if (!s?.done && !after.stopped && waitBegins(was, after, fired('waits'))) out.push('waits')
+  else if (!s?.done && !after.stopped && waitBegins(was, after, fired('waits'), replan)) out.push('waits')
   return out
 }
 // The event a state name is picked under.
