@@ -1363,19 +1363,23 @@ ran, which is the case the replay is for. Nothing here goes beyond the disk
 One wherdr runs per data folder; the read runs in the same queue as the
 saves. Compare events by `seq`, never by `at`.
 A decision is ordered by its counter, kept with the task: a caller's older copy
-never tells an old decision again nor takes the counter back. Two writes that
+never tells an old decision again nor takes the counter back, and one that is
+behind the counter (a log line written from a copy read before your Accept)
+keeps the step the disk has: it does not take the task back to the gate you
+decided, and the line it adds is kept. Two writes that
 each decide from the same state carry the same counter, which cannot be
 ordered: the one saved first is told, the other's decision is not (the store
 has no general lost-update handling, and none is added for this).
 *On state change* follows the task as it is on disk in the same way. An older
 copy that shows the wait the disk already shows tells nothing, and neither does
-one whose decision counter is behind the disk's (a log line written from a copy
-read before your Accept): it cannot begin a wait, so a gate you accepted is not
-told again. The disk does go back to that gate, as the store's lost update
-always did, and its events record it. One that really takes the disk back to
-work makes the wait that follows a new `blocked`, so the command can run again
-for a wait you had already been told; its `WHERDR_TASK_EVENT` differs, and the
-pair of `unblocked` and `blocked` is visible in the events.
+one behind the disk's decision counter: it keeps the disk's step, so the gate
+you accepted is not shown, recorded or told again, by that write or by the next
+log line saved from the copy that followed your Accept. An older copy at the same
+counter, or one that really takes the disk back to work (the store's lost update,
+which also records an `unblocked`), is still its own write: the wait that follows
+is a new `blocked`, so the command can run again for a wait you had already been
+told; its `WHERDR_TASK_EVENT` differs, and the pair of `unblocked` and `blocked`
+is visible in the events.
 
 **Cost.** A read lists every task file, collects their events and sorts them,
 inside the queue that serializes the saves, so a save waits for a read in

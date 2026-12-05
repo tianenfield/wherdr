@@ -187,12 +187,18 @@ describe('the On state change command', () => {
     const a = await store.saveTask(task({ step: atA })) // the first gate
     const atB = onEvent(plan, atA, { kind: 'user' }, 2000).state // Accept: the next gate, decision 1
     await store.saveTask({ ...a, step: atB })
+    const b = (await store.task('CO-1'))!
     await store.logTask(a, 'engine', 'a log line written from the copy read before the Accept') // the stale write
+    expect((await store.task('CO-1'))!.step).toEqual(b.step) // the step stays where the Accept put it
+    expect((await store.task('CO-1'))!.log!.at(-1)!.text).toBe('a log line written from the copy read before the Accept') // the line itself is kept
+    await store.logTask(b, 'engine', 'a log line written from the copy saved after the Accept') // the next log-only write
     await settle()
-    expect(told.map(([, s]) => s)).toEqual([['started', 'waits'], ['waits']]) // not A, B, A
+    expect(told.map(([, s]) => s)).toEqual([['started', 'waits'], ['waits']]) // not A, B, A, B
     expect(toldIds.map(i => i.waits).filter(Boolean)).toHaveLength(2)
-    // The disk did go back to the first gate (the store's lost update, which its events record); that is no new wait for the command.
-    expect((await store.task('CO-1'))!.events!.filter(e => e.kind === 'blocked')).toHaveLength(3)
+    const done = (await store.task('CO-1'))!
+    expect(done.events!.filter(e => e.kind === 'blocked')).toHaveLength(2) // one wait per gate: no rollback to record
+    expect(done.events!.filter(e => e.kind === 'decided')).toHaveLength(1)
+    expect(done.log!.at(-1)!.text).toBe('a log line written from the copy saved after the Accept')
   })
 
   it('tells a gate the workflow\'s edit replaced, not one it only renumbered', async () => {

@@ -282,9 +282,10 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
     const disk = TASK_ID_RE.test(t.id) ? await readJson<Task>(path.join(files.tasks, `${t.id}.json`)) : null
     // The events seen stay seen, even when a caller's copy is older.
     const ran = disk?.stateRan || t.stateRan ? { stateRan: { ...disk?.stateRan, ...t.stateRan } } : {}
-    const now = Date.now(), m = withMark({ ...t, ...ran }, disk?.marks ?? t.marks, now), states = stateChanges(disk, m, replanned)
-    const marked0 = states.length ? { ...m, stateRan: { ...m.stateRan, ...Object.fromEntries(states.map(x => [eventOf(x), now])) } } : m
-    const marked = keepDecision(disk, marked0)
+    // The owner's decision, and the step it moved the task to, stay as on disk against an older copy (keepDecision): the
+    // marks, the changes told and the events below all follow the task as it is kept.
+    const now = Date.now(), m = withMark(keepDecision(disk, { ...t, ...ran }), disk?.marks ?? t.marks, now), states = stateChanges(disk, m, replanned)
+    const marked = states.length ? { ...m, stateRan: { ...m.stateRan, ...Object.fromEntries(states.map(x => [eventOf(x), now])) } } : m
     // The durable events of this transition go into the same file as the transition (taskEvents.ts):
     // the ones on disk stay, even when a caller's copy is older.
     const drafts = taskEventDrafts(disk, marked, replanned === 'replaced')

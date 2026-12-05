@@ -87,6 +87,19 @@ describe('keepDecision: the decision counter orders a caller\'s copy against the
     expect(keepDecision(disk, withDecision()).step?.decided).toEqual(decided(2, 1000)) // nor one with no decision at all
   })
 
+  it('keeps the disk\'s step for a stale copy: its step is the one before the decision, not a gate to go back to', () => {
+    const at = (n: number, gate: number) => task({ step: step({ at: gate, decided: n ? decided(n, 1000 + n) : undefined, yourTurn: { reason: 'user', badge: `Gate ${gate}` } }), log: [{ at: n, by: 'engine', text: `copy ${n}` }] })
+    const disk = at(2, 2), stale = at(1, 1)
+    const kept = keepDecision(disk, stale)
+    expect(kept.step).toBe(disk.step)
+    expect(kept.log).toEqual(stale.log) // what the caller wrote besides the step is its own
+    expect(taskEventDrafts(disk, kept)).toEqual([]) // no rollback, so no unblocked and blocked pair
+    expect(keepDecision(disk, at(0, 0)).step).toBe(disk.step) // a copy from before any decision too
+    // A copy at the same counter is not older: its step is its own (the engine's moves between decisions).
+    const same = at(2, 3)
+    expect(keepDecision(disk, same).step?.at).toBe(3)
+  })
+
   it('keeps a genuine next decision whose time is earlier than the disk\'s (the clock stepped back)', () => {
     const disk = withDecision(decided(2, 1000)), next = withDecision(decided(3, 900))
     const kept = keepDecision(disk, next)

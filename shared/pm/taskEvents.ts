@@ -94,11 +94,14 @@ export function taskEventDrafts(before: Task | null | undefined, after: Task, re
 // disk's, or has none, gets the disk's, so the old decision is not told again and the watermark does not go down; a higher
 // one (a genuine next decision, whatever the clock says) stays. Equal counters are not ordered: they are either the same
 // decision or two writes that each made "the next" one from the same state, and the one on disk, committed first, is kept
-// (the other's decision is not told). Only this record: the rest of a stale copy is the store's existing lost-update
-// behaviour, unchanged.
+// (the other's decision is not told). A copy behind the disk's counter is the step from before that decision, so it keeps
+// the disk's whole step too (the gate the owner decided is not shown again, no wait is recorded or told for it, and the next
+// write from a newer copy does not tell the outstanding gate a second time). Only the step: the rest of a stale copy
+// (a log line it adds, say) is the store's existing lost-update behaviour, unchanged.
 export function keepDecision(disk: Task | null | undefined, t: Task): Task {
   const was = disk?.step?.decided, now = t.step?.decided
   if (!was || !t.step || (now && now.n > was.n)) return t
+  if (!now || now.n < was.n) return { ...t, step: disk!.step! }
   return { ...t, step: { ...t.step, decided: was } }
 }
 
