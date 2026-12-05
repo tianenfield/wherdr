@@ -1084,6 +1084,93 @@ delay starts again. `wherdr pm list` leaves archived tasks out; `wherdr pm list
 --archived` lists only them. Check on GitHub still works on an archived task
 with a PR.
 
+### The summary read: cards without their sheets
+
+The board's own read, `GET /api/pm/board`, answers with every task's whole card:
+its description, log, plan, step state and reports. A consumer that only needs to
+know where each task stands (an integration, a dashboard, a coordinator's tool)
+can ask for the lighter list of the projects it follows. It is the same route,
+under the same guard as the board (your tailnet or this computer, and the
+passkey when one is set up), and read-only. There is no new service, store,
+cursor or setting, and no page size to tune.
+
+```text
+GET /api/pm/board                                   the whole board, as ever
+GET /api/pm/board?view=summary                      every project's cards, lighter
+GET /api/pm/board?view=summary&projects=WEB,API     those projects' cards only
+```
+
+```json
+{ "v": 1, "readAt": 1767225600000,
+  "projects": [{ "key": "WEB", "name": "Web shop", "color": "blue", "columns": ["To do", "Working", "Review", "Done"] }],
+  "cards": [{ "id": "WEB-3", "shown": "WEB-3", "project": "WEB", "title": "Fix the login", "tags": [], "links": [],
+    "column": "Review", "phase": "working", "step": "merge", "holder": "none",
+    "waitsOnYou": false, "yourTurn": "Merge the PR on your Git host", "hidden": { "kind": "snoozed", "until": 1767229200000 },
+    "userLabel": "I merged it", "status": { "text": "PR open · ready to merge", "tone": "wait" } }],
+  "archived": { "WEB": 12 } }
+```
+
+**What a card says.** The cards are the board's cards, in the board's own order
+(the tasks not done in [board order](#board-order), then the done ones not archived,
+newest done first): for the projects named, exactly the cards `GET /api/pm/board` lists
+for them. Each keeps its identity (`id`, the stored one that never changes, and `shown`),
+`project` (its fixed key), `title`, `tags` and `links`; where it stands (`column`,
+`phase`, `step`, `holder`, `terminal` when its agent runs); the status line of its
+card (`status`, with the `prNow` and `pr` it comes from, `branch`); what it waits on
+(`yourTurn`, `userLabel`, `asks` with the question's first line, `needsHuman`,
+`stopped`, `stall`, `held`, `parked`, `after`, `mergeAfter`, `sameFiles`, `queue`,
+`queueOut`, `report` with no text); and its feature (`kind`, `feature`). A field
+with nothing to say is absent, as on the full card. A project's entry has its
+`key`, `label` and `aliases` (the keys it had), `name`, `color`, `kind`,
+`workspace` and `columns`.
+
+**What it leaves out.** The description, spec notes, log, plan, step state, work
+reports, summary, times, run history and a question's whole message: what only a
+task's sheet shows. Read that one card whole with `GET /api/pm/archived?id=<task>`
+(any key the task had, archived or not), which is unchanged. That card does not
+carry `hidden`: for what waits on you, read `waitsOnYou` here, or the list of
+[Tasks to handle](#tasks-to-review), `GET /api/pm/handle`.
+
+**What waits on you, said once.** `waitsOnYou` is the rule of that list and of
+every count of what waits for you: the task has a `yourTurn`, is not done, you
+did not snooze or dismiss it, and either none of its agents works or what it
+waits for needs a person (`needsPerson`: a *Needs you now* item, an agent's
+question, a red CI). The server cannot see whether an agent works right now (that
+is the app's live read of the panes), so, like `GET /api/pm/handle`, it
+counts a task whose agent is working only when it needs a person. A task you
+snoozed or dismissed keeps its `yourTurn` and its `hidden`
+(`{ "kind": "snoozed", "until": … }` or `{ "kind": "dismissed" }`) and has
+`waitsOnYou: false`. A consumer that reads the badge (`yourTurn`) without `hidden`
+counts what you chose not to see.
+
+**Choosing projects.** `projects` is a comma-separated list of project keys (the key
+shown now, a key the project had, or its fixed key, any case); a project named twice
+counts once, and the order of the names changes nothing. The projects are chosen
+before any card is built, so naming one project builds only its cards and reads only
+its workflow. With no `projects`, every project. `archived` counts each named project's
+archived tasks, which are never in `cards` (as on the full board;
+`GET /api/pm/archived` lists them).
+
+**Refusals.** Anything the read cannot take is refused with a 400 `bad_input`,
+never read as "no filter": a `view` that is not `summary` or `full`, a repeated `view` or
+`projects`, `projects` with no `view=summary` (the full board has no filter), a
+parameter other than `view` and `projects` with `view=summary`, an empty name
+(`projects=` or `WEB,`), a name that is not a project key, more than 64 names, and a
+name that is no project of this wherdr (`projects: unknown project NOPE`; a project
+removed since the consumer last read fails its call, which the consumer answers by
+dropping that key). `view=full` is the whole board. With no `view` the route
+answers as it always did, and ignores any parameter.
+
+**What it costs.** Measured on invented fixtures over HTTP on one computer, not on a
+live board: with 96 tasks of varied states, the whole board is 592 KB (103 KB gzipped)
+and the summary 25.5 KB (3.2 KB gzipped), 8.7 KB for one of three projects; with 960
+tasks, 5.9 MB against 255 KB, and 86 KB for one project (10.5 ms against 77 ms). The
+full board's own read costs what it did. Your board's numbers depend on the length of
+its logs and descriptions, which the summary leaves out. wherdr's own *Search and
+actions* palette, which lists tasks by id and title, reads the summary each time it
+opens; the board, the task sheets and *Tasks to review* still read the whole board,
+as they show a card's steps, log and reports.
+
 ### Task events: replaying what you missed
 
 A push or a command run (*On state change*) reaches only what is listening when
@@ -1199,7 +1286,8 @@ cannot be complete, in `gap`, and still returns what it has:
   back in the same folder). The answer is the newest events. wherdr itself
   deletes only a task that never started, and such a task has no events.
 
-A consumer that sees `gap` reads the board (`GET /api/pm/board`) for where the
+A consumer that sees `gap` reads the board (`GET /api/pm/board`, or the lighter
+[summary read](#the-summary-read-cards-without-their-sheets) of the projects it follows) for where the
 tasks stand now, then goes on from the `next` of that answer. wherdr says
 *gap* whenever it can tell that events are missing or that the cursor belongs
 to another history. A **supported restore** is one that replaces the data
