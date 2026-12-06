@@ -1162,9 +1162,10 @@ number steps again.
 
 A trust question that only the agent's screen shows (Claude Code's box for a
 folder added with `--add-dir`, which wherdr does not answer for you) is a
-`permission` wait like any other: a `blocked` and its `unblocked`, and a call
-of *On state change*, once each time it appears. Their shape is the same; there
-are more of them than before for a project whose agents are asked this.
+`permission` wait like any other: a `blocked` and its `unblocked` event each time
+it appears, and a call of *On state change* for it when the project has
+**Waits for you** on. The events have the shape of any other; there are more of
+them than before for a project whose agents are asked this.
 
 Every wait and every end is an edge, so a task that is blocked and unblocked
 five times has five pairs, each with its cause; *On state change* tells
