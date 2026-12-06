@@ -247,7 +247,9 @@ its message under the field and keeps what you typed.
   with **waits for you**; off by default, so for a setting saved without it,
   and a workspace shares it with the command). With it ticked, **waits for
   you** runs each time a started task begins a wait for you: its second and
-  third review, the next gate after an Accept, a question after a permission.
+  third review, the next gate after an Accept. It is one call per continuous wait:
+  a reason that changes while the wait goes on (a question, then a permission),
+  or an older copy still showing the first reason, is the same wait.
   The same write again, an unrelated update, a restart, a task saved before the
   opt-in while it waits, a copy of the task
   older than the disk's (it shows again a gate you have since decided), or a
@@ -1228,7 +1230,7 @@ them than before for a project whose agents are asked this.
 Every wait and every end is an edge, so a task that is blocked and unblocked
 five times has five pairs, each with its cause; *On state change* tells
 *waits for you* for the first of these waits of yours, or for each of them in a
-project that ticked *Run at every new wait, not once per task* (not a stop or a failed action, which
+project that ticked *Run at every new wait, not once per task* (one call per continuous wait: a change of cause inside it is a new `blocked` event here, not a new call; not a stop or a failed action, which
 are its *fails or is stopped* event, once per task), with the `seq` of the
 `blocked` event in `WHERDR_TASK_EVENT`, and its other events once per task.
 The events are the same whatever the setting. A

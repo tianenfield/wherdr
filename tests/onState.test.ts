@@ -61,7 +61,7 @@ describe('stateChanges', () => {
     expect(on(task({ step: step({ at: 1 }) }), { ...review(1), stateRan: { waits: 1 } })).toEqual(['waits'])
   })
 
-  it('tells the move from one gate of the owner to the next, and a new cause, as a new wait', () => {
+  it('tells the move from one gate of the owner to the next as a new wait, not a new reason within one wait', () => {
     const decided = (n: number) => ({ n, decision: 'approved' as const, by: 'user' as const, at: 5 })
     const gate = (at: number, n: number) => task({ step: step({ at, decided: decided(n), yourTurn: { reason: 'user', badge: 'Review' } }) })
     expect(on(gate(1, 1), gate(2, 2))).toEqual(['waits'])
@@ -72,7 +72,9 @@ describe('stateChanges', () => {
     // A copy older than the disk (its decision counter is behind) never begins a wait.
     expect(on(gate(2, 1), gate(1, 0))).toEqual([])
     expect(on(gate(2, 1), task({ step: step({ at: 1, yourTurn: { reason: 'user', badge: 'Review' } }) }))).toEqual([])
-    expect(on(asks('question'), asks('permission'))).toEqual(['waits'])
+    // One notice per continuous wait: another reason at the same step is the same wait, in either order.
+    expect(on(asks('question'), asks('permission'))).toEqual([])
+    expect(on(asks('permission'), asks('question'))).toEqual([])
     expect(on(asks('question'), asks('question'))).toEqual([])
   })
 
@@ -282,6 +284,26 @@ describe('the On state change command', () => {
     expect(blocked).toHaveLength(3)
     expect(toldIds.at(-1)).toEqual({ waits: blocked.at(-1)!.seq })
     expect(saved.id).toBe('CO-1')
+  })
+
+  it('tells one wait once when its reason changes, also from an older copy with the first reason', async () => {
+    await optIn()
+    await store.saveTask(task({ step: step() }))
+    const asked = (kind: Task['waitKind']) => (t: Task) => ({ ...t, state: 'waiting' as const, waiting: 'Which colour?', waitKind: kind })
+    const timedOut = await store.updateTask('CO-1', asked('timeout'))
+    await store.updateTask('CO-1', asked('question')) // the reason changes, the wait goes on
+    await store.updateTask('CO-1', asked('permission'))
+    await store.logTask(timedOut, 'engine', 'a line from a copy that still shows the first reason') // an older copy
+    await store.updateTask('CO-1', asked('question'))
+    await settle()
+    expect(told.map(([, s]) => s)).toEqual([['started'], ['waits']]) // not once per reason
+    // The durable events still record each reason (replay and ids are unchanged).
+    expect((await store.task('CO-1'))!.events!.filter(e => e.kind === 'blocked').length).toBeGreaterThan(1)
+    // After work, the next wait is told again.
+    await store.updateTask('CO-1', t => ({ ...t, state: 'working', waiting: undefined, waitKind: undefined, step: step({ at: 1 }) }))
+    await store.updateTask('CO-1', t => ({ ...t, step: step({ at: 2, yourTurn: { reason: 'user', badge: 'Review' } }) }))
+    await settle()
+    expect(told.map(([, s]) => s)).toEqual([['started'], ['waits'], ['waits']])
   })
 
   it('keeps an event seen when an older copy of the task is saved', async () => {

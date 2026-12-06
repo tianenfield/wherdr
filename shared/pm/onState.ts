@@ -8,7 +8,7 @@ import type { WorkflowError } from './workflow'
 import { prLink } from './run'
 import { waitsForUser } from './times'
 import { tagOf } from './branchName'
-import { ownerWait, sameWait, type TaskEvent } from './taskEvents'
+import { ownerWait, type TaskEvent } from './taskEvents'
 
 // The events the user picks; 'failed' covers a task that fails or is stopped.
 export const STATE_EVENTS = ['started', 'waits', 'done', 'failed'] as const
@@ -52,18 +52,19 @@ export type Replan = 'renumbered' | 'replaced'
 // The task, started, begins a wait for its owner (the user) other than the one on disk (the opt-in `repeatWaits` path;
 // without it `waits` is told once per task, see stateChanges). What a "same wait" is, is the one thing this fork's
 // detector holds beyond the contract of stateChanges (a started task, a wait of the owner it was not in, never a stop
-// or a failed action, never an older copy of the task, never the same wait again): the cause and the gate (step), the
-// same edge as the durable `blocked` event (taskEvents.ts), so the owner is told each decision opportunity: a second
-// and a third round, the next gate after an Accept, a question after a permission. Not a wait: a copy older than the
-// disk (its decision counter is behind the disk's, see keepDecision), which can only show again a gate the owner has
-// since decided; and a workflow edit that only renumbered the steps (the events tell it as an unblocked and a blocked,
-// the command does not). A gate the edit replaced is one, even at the same index and with the same cause.
+// or a failed action, never an older copy of the task, never the same wait again, one notice per continuous wait): the
+// gate (step) it waits at. So the owner is told each decision opportunity: a second and a third round, the next gate
+// after an Accept. What it waits for is not part of it: a reason that changes while the wait goes on (a question, then a
+// permission; an older copy still showing the first reason) is the same wait, though the durable `blocked` events
+// (taskEvents.ts) tell it. Not a wait: a copy older than the disk (its decision counter is behind the disk's, see
+// keepDecision), which can only show again a gate the owner has since decided; and a workflow edit that only renumbered
+// the steps. A gate the edit replaced is one, even at the same index and with the same cause.
 function waitBegins(was: Task | undefined, after: Task, replan?: Replan): boolean {
   if ((after.step?.decided?.n ?? 0) < (was?.step?.decided?.n ?? 0)) return false
   const w = ownerWait(after), w0 = ownerWait(was)
   if (!w || w.cause === 'stopped' || w.cause === 'action') return false
-  if (replan === 'renumbered' && w0?.cause === w.cause) return false
-  return replan === 'replaced' || !sameWait(w, w0)
+  if (replan === 'renumbered' && w0) return false
+  return replan === 'replaced' || w.step !== w0?.step
 }
 
 // What a write changed, from the task on disk to the one written: one name per change (a stop is not also a wait).
