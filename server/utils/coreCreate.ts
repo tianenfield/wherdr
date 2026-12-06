@@ -143,6 +143,7 @@ export async function launchFailure(deps: CoreAdminDeps, address: string, ms: nu
 const MAX_FIRST = 64 * 1024
 // A dialog the program waits on (trust a folder, confirm, a numbered menu): nothing is typed into it.
 const DIALOG_RE = /Enter to confirm|Esc to cancel|\(y\/n\)|\[y\/N\]|enter continue|esc back|trust (this|the) folder|^\s*[›>❯]\s*1\.\s/im
+export const isDialog = (screen: string) => DIALOG_RE.test(screen)
 // A program that reports no status at all is trusted once its screen has been still this long.
 const STILL_POLLS = 6
 // A terminal.get that fails (core or the machine briefly unreachable) proves nothing:

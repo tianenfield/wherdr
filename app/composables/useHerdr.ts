@@ -302,6 +302,13 @@ export const paneStale = (p: Pane | null | undefined) => {
   const m = p ? machineInfo(p.machine) : undefined
   return Boolean(m && m.status !== 'online')
 }
+// Said in a list in place of a stale pane's last state, in the conversation
+// header's words: "Offline · mac-mini" ('' while its machine is online).
+export const paneOfflineLabel = (p: Pane | null | undefined) => {
+  const m = p ? machineInfo(p.machine) : undefined
+  if (!m || m.status === 'online') return ''
+  return `${m.status === 'connecting' ? t('Reconnecting…') : t('Offline')} · ${machineName(m.key) || m.key}`
+}
 // "Open in editor" applies to a pane with a folder on a Mac. The core state does not
 // give a remote machine's system: unknown is offered, the server answers "not a Mac".
 export const canOpenOnMachine = (p: Pane | null | undefined) => {

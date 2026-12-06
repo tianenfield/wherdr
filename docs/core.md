@@ -430,7 +430,9 @@ typed twice, and no repeat check against earlier sends, except that a message
 held while Codex installs or updates still refuses a repeated long or upload
 message (`already_sent`) as before. Key-only calls to
 `POST /api/input` ignore `client_id`. While wherdr knows an ID through a receipt, active request, or held entry,
-reusing it for another terminal or text returns `delivery_conflict`. Older receipts
+reusing it for another terminal or text returns `delivery_conflict`. A retry with
+the ID and text of a receipt is answered as sent before the pane is looked up,
+even if the terminal has closed or moved since. Older receipts
 compare text after trimming surrounding whitespace because that is what they
 stored. Paste ranges and the prompt's tab are metadata outside the text identity.
 A held send that may already have reached the terminal returns

@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
 import { deliverFirst, queuedFirst, resendFirst, resumeFirst, startTurn, type FirstDeps } from '../server/utils/coordinatorFirst'
 import type { CoordinatorRecord } from '../server/utils/pmStore'
@@ -81,6 +82,22 @@ describe('first messages of coordinators', () => {
     expect(f.log).toEqual([['E', 'first message queued (its machine does not answer): given at its start, watched until its session is up'], ['E', 'first message given at its start, its session is up']])
     expect(await deliverFirst(f.deps, 'F', 'F', ['propose'], () => {}, true)).toBe('failed')
     expect(f.recs.get('F')!.undelivered).toMatchObject({ texts: ['propose'], why: 'its session ended before it was ready' })
+  })
+
+  it('a trust dialog left for the user (--add-dir, no core status) holds the start past queueWatchMs, said in its log', async () => {
+    const f = fake({ R: 0 })
+    const dialog = readFileSync(new URL('./fixtures/core-screens/claude-add-dir.txt', import.meta.url), 'utf8')
+    const t0 = Date.now(), answeredAt = 120
+    f.deps.queueWatchMs = 40
+    f.deps.call = (async (m: string) => {
+      const answered = Date.now() - t0 >= answeredAt
+      if (m === 'terminal.get') return { state: 'live', status: answered ? 'idle' : null }
+      if (m === 'terminal.read') return { text: answered ? 'ready' : dialog }
+      return {}
+    }) as never
+    expect(await deliverFirst(f.deps, 'R', 'R', ['propose'], () => {}, true)).toBe('sent')
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(answeredAt)
+    expect(f.log.map(l => l[1])).toEqual(['first message queued (a dialog waits for an answer): waits until it is answered', 'first message given at its start, its session is up'])
   })
 
   it('queued messages stay on the record until typed; after a restart the rest is typed, or given up', async () => {

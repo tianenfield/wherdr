@@ -96,7 +96,9 @@ reading without an account key) keeps a block of its own, titled with the machin
 
 An API client can send `POST /api/quotas/refresh` with `Content-Type: application/json` and a
 body of `{"machine":""}` for the local machine. For a remote machine, use its key from wherdr's
-inventory. The `machine` field is required and must be a string. The route uses the usual
+inventory. The `machine` field is required and must be a known machine key: the hex of the
+machine's name (at most 255 bytes), or `""` for the local machine. A missing, malformed or unknown
+key is refused with HTTP 400 and code `bad_machine` before any machine read. The route uses the usual
 network, app-lock and write-origin checks. It attempts a read for that machine
 when its Codex quota is missing, over an hour old, or has an elapsed window or limit. The machine
 needs a readable recent Codex rollout that identifies the workspace, even without any limits.
@@ -106,7 +108,7 @@ needs a readable recent Codex rollout that identifies the workspace, even withou
 | `refreshed` | A matching reply was accepted. `observation` contains the quota in the same shape as a Codex reading from `GET /api/quotas`. The next GET recomputes its snapshot. |
 | `current` | The available reading already covers the current windows. |
 | `throttled` | This account was already asked in the last 15 minutes, or its read is running on another machine. |
-| `unsupported` | The target machine is unknown, unavailable for execution, or the recent rollouts cannot identify its workspace. |
+| `unsupported` | The target machine is unavailable for execution, or the recent rollouts cannot identify its workspace. |
 | `unbound` | The reply has no matching workspace identifier, or the target changed during the read. |
 | `failed` | The read failed, returned unusable data, or exceeded the 60-second request deadline. |
 

@@ -191,7 +191,9 @@ export async function poll() {
     const ids = p.coreAddress ? deliveredMemory().ids(p.coreAddress) : []
     if (ids.length) p.delivered = ids
   }
+  const coreStatus = new Map(state.panes.map(p => [p.id, p.status]))
   await coreScreens().enrich(state.panes).catch(() => {})
+  notifyScreenQuestions(coreStatus)
   void coreTranscriptsOf().observe(state.panes)
   corePreviews().apply(state.panes)
   // A task's question or permission gone from its agent leaves Tasks to review now (pmMechanic.ts).
@@ -297,6 +299,26 @@ const coordinatorAt = async (address: string) => {
     const name = p ? projectCoordinatorName(p) : (await (await import('./pmCoordinator')).alfredView({ store })).name
     return { target: coordinatorTarget(c.project), name }
   } catch { return undefined }
+}
+
+// A trust question only the screen shows, core reporting no status (Claude's box for a
+// folder added with --add-dir, at its start: WHR-648): core's alerts never see it, so its
+// push goes from here, once per question. Only once it stayed up SCREEN_ASK_MS: the box of
+// a folder wherdr made is answered by wherdr within that time (answerOwnTrust, syncWaits).
+const SCREEN_ASK_MS = 10_000
+const screenAsked = new Map<string, { asked: string, at: number, sent?: true }>()
+function notifyScreenQuestions(coreStatus: Map<string, string | null | undefined>, now = Date.now()) {
+  for (const p of state.panes) {
+    const core = coreStatus.get(p.id)
+    const asked = (!core || core === 'unknown') && p.status === 'blocked' && p.coreAddress && /\bone\s+you\s+trust\?/.test(p.prompt?.question || '') ? p.prompt!.identity || p.prompt!.question! : null
+    let seen = screenAsked.get(p.id)
+    if (asked === null) { screenAsked.delete(p.id); continue }
+    if (seen?.asked !== asked) screenAsked.set(p.id, seen = { asked, at: now })
+    if (seen.sent || now - seen.at < SCREEN_ASK_MS) continue
+    seen.sent = true
+    notifyCorePane(p.coreAddress!, 'needs-you').catch(e => log('notification:', e.message))
+  }
+  for (const id of screenAsked.keys()) if (!state.panes.some(p => p.id === id)) screenAsked.delete(id)
 }
 
 async function notifyCorePane(address: string, kind: CoreAlertKind) {

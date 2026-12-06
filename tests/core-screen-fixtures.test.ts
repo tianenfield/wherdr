@@ -22,6 +22,7 @@ interface Case {
   error?: string
   question?: string
   options?: string[]
+  detail?: object
   /** Labels of the options that open a free-text field. */
   free?: string[]
 }
@@ -49,6 +50,12 @@ const CASES: Case[] = [
     name: 'claude-trust', status: 'blocked', interaction: 'native', preview: '2. No, exit',
     question: 'Quick safety check: Is this a project you created or one you trust? (Like your',
     options: ['Yes, I trust this folder', 'No, exit'],
+  },
+  // A folder added with --add-dir (WHR-648): unnumbered, "No" first, read while core reports nothing.
+  {
+    name: 'claude-add-dir', status: 'blocked', interaction: 'native', preview: 'Yes, add it',
+    question: "This session hasn't worked here before. Is this a directory you created or one you trust?",
+    options: ['No, exit', 'Yes, add it'], detail: { tool: 'Adding a new directory', command: '~/project' },
   },
   // The footer's "esc to cancel" hides the field: nothing is derived without a core status.
   { name: 'claude-usage-limit', status: null, interaction: 'unknown', preview: 'Continuing automatically at Nov 6, 9am · esc to cancel · /usage-credits to continue now' },
@@ -101,6 +108,7 @@ describe('readCoreScreen on recorded screens (no core status)', () => {
     expect(r.choices?.options.filter(o => o.free).map(o => o.label)).toEqual(c.free ?? [])
     expect(r.choices?.cursor).toBe(0)
     expect(r.choices?.identity).toBeTruthy()
+    if (c.detail) expect(r.choices?.detail).toEqual(c.detail)
   })
 
   it.each(CASES.filter(c => c.status))('$name: core\'s own status wins over the screen', (c) => {
@@ -113,6 +121,14 @@ describe('readCoreScreen on recorded screens (no core status)', () => {
     const r = readCoreScreen(screen(c.name), agentOf(c), 'blocked')
     expect(r.interaction).toBe('native')
     expect(r.choices?.options.map(o => o.label)).toEqual(c.options)
+  })
+
+  it('reads Claude\'s trust question wrapped over two lines (a narrow terminal) as the same card', () => {
+    const text = screen('claude-add-dir').replace('directory you created or one you trust?', 'directory you created\n or one you trust?')
+    const r = readCoreScreen(text, 'claude', null)
+    expect(r).toMatchObject({ status: 'blocked', interaction: 'native' })
+    expect(r.choices?.question).toBe("This session hasn't worked here before. Is this a directory you created or one you trust?")
+    expect(r.choices?.options.map(o => o.label)).toEqual(['No, exit', 'Yes, add it'])
   })
 
   it('reads Claude\'s usage-limit footer as a native wait once core reports the agent idle', () => {

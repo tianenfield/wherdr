@@ -15,7 +15,7 @@ import { parseStatusBlock, STATUS_MAX } from '../../shared/statusBlock'
 import { parseOpenLine } from '../../shared/uiOpen'
 import { parseActionLine } from '../../shared/uiActions'
 import { parseShowLine } from '../../shared/uiShow'
-import { CHOICES_MAX, CHOICES_MIN, CHOICE_MAX_CHARS, QUESTIONS_MAX, QUESTION_CHOICES_MIN, QUESTION_MAX_CHARS } from '../../shared/wherdrBlockLimits'
+import { CHOICES_MAX, CHOICES_MIN, CHOICE_DRAWN_MAX_CHARS, QUESTIONS_MAX, QUESTION_CHOICES_MIN, QUESTION_DRAWN_MAX_CHARS } from '../../shared/wherdrBlockLimits'
 
 let hooked = false
 // Budget of the cache, in characters of text + HTML: about 4 MB of strings
@@ -89,7 +89,7 @@ function parseChoices(arg: string): WherdrChoices | null {
   const options: string[] = []
   for (const part of arg.split('|')) {
     const option = CHOICE.exec(part)?.[1]?.replace(/\s+/g, ' ').trim() || ''
-    if (!option || option.length > CHOICE_MAX_CHARS || options.some(o => o.toLowerCase() === option.toLowerCase())) return null
+    if (!option || option.length > CHOICE_DRAWN_MAX_CHARS || options.some(o => o.toLowerCase() === option.toLowerCase())) return null
     options.push(option)
   }
   return options.length >= CHOICES_MIN && options.length <= CHOICES_MAX ? { kind: 'choices', options } : null
@@ -101,7 +101,7 @@ function parseQuestion(line: string, n: number): WherdrQuestion | null {
   const [head, ...rest] = m[2]!.split('|')
   const q = CHOICE.exec(head!)?.[1]?.replace(/\s+/g, ' ').trim() || ''
   const choices = rest.length ? parseChoices(rest.join('|')) : null
-  return q && q.length <= QUESTION_MAX_CHARS && choices && choices.options.length >= QUESTION_CHOICES_MIN ? { q, options: choices.options } : null
+  return q && q.length <= QUESTION_DRAWN_MAX_CHARS && choices && choices.options.length >= QUESTION_CHOICES_MIN ? { q, options: choices.options } : null
 }
 const TASK_ID = /^[A-Za-z][\w.-]*-\d+$/
 const parseTask = (arg: string): WherdrTask | null => TASK_ID.test(arg.trim()) ? { kind: 'task', id: arg.trim() } : null

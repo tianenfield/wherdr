@@ -84,7 +84,7 @@ describe('delivered: coreSend with the app id', () => {
     expect(t.d.delivered!.ids('m/t1')).toEqual(['w-a'])
   })
 
-  it('rejects a different target or text both during a send and after it was recorded', async () => {
+  it('rejects a different target or text during a send, and a different text after it was recorded', async () => {
     const t = deps()
     const request = { pane_id: 't1', text: 'hi', client_id: 'w-scope' }
     const first = coreSend(t.d, request)
@@ -96,9 +96,23 @@ describe('delivered: coreSend with the app id', () => {
       expect(result).toMatchObject({ status: 'rejected', reason: { code: 'delivery_conflict' } })
     }
     await first
-    for (const result of await Promise.allSettled(conflicts())) {
-      expect(result).toMatchObject({ status: 'rejected', reason: { code: 'delivery_conflict' } })
-    }
+    await expect(coreInput(t.d, { ...request, text: ' hi', keys: ['enter'] })).rejects.toMatchObject({ code: 'delivery_conflict' })
+    expect(t.sends).toEqual(['hi'])
+  })
+
+  it('answers a delivered retry as sent before looking up the pane, gone or moved since', async () => {
+    const t = deps()
+    const request = { pane_id: 't1', text: 'hi', client_id: 'w-gone' }
+    await coreSend(t.d, request)
+    const delivered = { ok: true, started: null, delivered: true }
+    t.d.pane = id => id === 't1' ? ({ id, workspace: 'w1', coreAddress: 'm/t1-moved', agent: 'codex' }) as Pane : undefined
+    expect(await coreSend(t.d, request)).toEqual(delivered)
+    t.d.pane = () => undefined
+    expect(await coreSend(t.d, request)).toEqual(delivered)
+    expect(await coreInput(t.d, { ...request, keys: ['enter'] })).toEqual(delivered)
+    // A different text under the same ID is still refused, and an unknown ID still needs its pane.
+    await expect(coreSend(t.d, { ...request, text: 'other' })).rejects.toMatchObject({ code: 'bad_pane' })
+    await expect(coreSend(t.d, { ...request, client_id: 'w-new' })).rejects.toMatchObject({ code: 'bad_pane' })
     expect(t.sends).toEqual(['hi'])
   })
 
@@ -256,14 +270,14 @@ describe('delivered: coreSend with the app id', () => {
     expect(calls[0]).toEqual(['terminal.keys', { terminal: 'm/t1', keys: ['enter'] }])
   })
 
-  it('keeps a valid ID protected after refusals: same-ID retry answered, other text or terminal conflicts', async () => {
+  it('keeps a valid ID protected after refusals: same-ID retry answered, other text conflicts', async () => {
     const t = deps()
     await expect(coreSend(t.d, { pane_id: 't1', text: 'hi', client_id: 'w-Bad' })).rejects.toMatchObject({ code: 'bad_delivery' })
     const request = { pane_id: 't1', text: 'hi', client_id: 'w-good1' }
     await coreSend(t.d, request)
     expect(await coreSend(t.d, request)).toEqual({ ok: true, started: null, delivered: true })
     await expect(coreSend(t.d, { ...request, text: 'other' })).rejects.toMatchObject({ code: 'delivery_conflict' })
-    await expect(coreSend(t.d, { ...request, pane_id: 't2' })).rejects.toMatchObject({ code: 'delivery_conflict' })
+    expect(await coreSend(t.d, { ...request, pane_id: 't2' })).toEqual({ ok: true, started: null, delivered: true })
     expect(t.sends).toEqual(['hi'])
   })
 

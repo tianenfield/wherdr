@@ -22,7 +22,7 @@ import { newestThought } from '~/utils/reasoningReveal'
 import { restoredScrollTop, saveReadingPosition } from '~/utils/readingPosition'
 import { isStale, noMisses, onError, onUnavailable, type ChatMisses } from '~/utils/chatMiss'
 import { findReplyOrigin, parseReply, type ReplyTarget } from '#shared/replyQuote'
-import { messageId, messageOf, messageRef, pointRef, refLine, refsIn, sameRef, type Reference } from '#shared/reference'
+import { messageId, messageOf, messageRef, pointRef, refLine, type Reference } from '#shared/reference'
 import { WAKE_LABEL, splitWakes, wakeKindOf, type WakeKind } from '#shared/pm/wakes'
 import { cardNoteOf } from '#shared/uiActions'
 import { isStartPrompt } from '#shared/pm/alfred'
@@ -41,6 +41,7 @@ import { foldableReply } from '~/utils/wakeReply'
 import { TONE_ICON, firstSentence, quietStreaks, runSum, wakeSum, type RunSum, type WakeSum } from '~/utils/wakeSummary'
 import { openTaskSheet } from '~/composables/useTaskSheet'
 import { QUESTIONS_HOST, type QuestionsHost } from '~/utils/questionsCard'
+import { answerTo, givenAnswer, tappedChoice } from '~/utils/choiceTap'
 
 const props = defineProps<{ pane: Pane, localQueued: OutboxItem[] }>()
 // A version of a reply replaced while the agent writes takes its question marks with it.
@@ -1231,8 +1232,9 @@ function syncQuoted() {
 }
 // `choices` buttons (utils/markdown.ts): a tap sends the option as the user's
 // reply, quoted to the question before them (or to the message). They stay
-// live until a sent message answers them, even under a later agent message
-// (a wake, a report); then greyed, the answer given pressed.
+// live until a message answers them, even under a later agent message
+// (a wake, a report); then greyed, the answer given pressed. One still on its
+// way counts (no second answer); cancelled, the card is live again.
 function choiceRef(btn: HTMLElement): Reference | null {
   const key = btn.closest<HTMLElement>('[data-hit-key]')?.dataset.hitKey
   const b = key ? blocks.value.find(x => x.key === key) : null
@@ -1242,10 +1244,8 @@ function choiceRef(btn: HTMLElement): Reference | null {
 function sentAnswer(key: string, ref: Reference): string | null {
   const at = blocks.value.findIndex(b => b.key === key)
   for (const b of blocks.value.slice(at + 1)) {
-    if (b.k !== 'user') continue
-    const refs = refsIn(b.text)
-    const i = refs.findIndex(r => sameRef(r, ref))
-    if (i >= 0) return b.text.slice(refs[i]!.end, refs[i + 1]?.start ?? b.text.length).trim()
+    const a = b.k === 'user' ? answerTo(b.text, ref) : null
+    if (a !== null) return a
   }
   return null
 }
@@ -1254,7 +1254,7 @@ function syncChoices() {
     const key = group.closest<HTMLElement>('[data-hit-key]')?.dataset.hitKey || ''
     const buttons = [...group.querySelectorAll<HTMLButtonElement>('.q-choice')]
     const ref = buttons[0] ? choiceRef(buttons[0]) : null
-    const given = ref ? sentAnswer(key, ref)?.toLowerCase() ?? null : null
+    const given = ref ? (sentAnswer(key, ref) ?? givenAnswer(queuedBubbles.value.map(q => q.raw), ref))?.toLowerCase() ?? null : null
     const live = given === null && !readOnly.value
     group.classList.toggle('done', !live)
     for (const b of buttons) {
@@ -1266,8 +1266,20 @@ function syncChoices() {
 function choose(btn: HTMLButtonElement) {
   const ref = choiceRef(btn)
   if (!ref || btn.disabled || !btn.dataset.a) return
+  // Locked at once, before the bubble of the answer shows (syncChoices then keeps it so).
+  for (const b of btn.parentElement?.querySelectorAll<HTMLButtonElement>('.q-choice') || []) {
+    b.disabled = true
+    b.setAttribute('aria-pressed', String(b === btn))
+  }
+  // A send refused or failed leaves no bubble: the card is live again.
+  setTimeout(syncChoices, 5000)
   haptic()
   emit('choose', `${refLine(ref)}\n${btn.dataset.a}`)
+}
+// The option a finger went down on (null: elsewhere in the list), for its click (utils/choiceTap.ts).
+let pressed: { el: HTMLButtonElement | null, at: number } | null = null
+function onListPress(e: PointerEvent) {
+  pressed = { el: (e.target as Element | null)?.closest?.<HTMLButtonElement>('.q-choice') ?? null, at: Date.now() }
 }
 // A `questions` card (QuestionsCard.vue): live and answered as `choices` are;
 // its Send sends all its answers as one reply, quoted to the message.
@@ -1363,11 +1375,13 @@ const copyText = copyCode
 // their menu (event delegation, the HTML comes from v-html).
 function onListClick(e: MouseEvent) {
   const target = e.target as HTMLElement
-  const choice = target.closest?.('.q-choice') as HTMLButtonElement | null
-  if (choice) { e.preventDefault(); choose(choice); return }
-  const ans = target.closest?.('.q-ans') as HTMLElement | null
   // `detail` counts the clicks of a pointer; 0 for a button pressed with the keyboard.
   const click = e.detail > 0
+  const onChoice = target.closest?.('.q-choice') as HTMLButtonElement | null
+  const choice = tappedChoice(pressed, onChoice, Date.now(), click)
+  pressed = null
+  if (choice || onChoice) { e.preventDefault(); if (choice) choose(choice); return }
+  const ans = target.closest?.('.q-ans') as HTMLElement | null
   if (ans?.dataset.q) { e.preventDefault(); answer(refOf(ans), ans.dataset.a === 'no' ? 'no' : 'yes', click); return }
   const rowAns = target.closest?.('.q-tans') as HTMLElement | null
   if (rowAns?.dataset.n) { e.preventDefault(); answer(refOf(rowAns), rowAns.dataset.a === 'no' ? 'no' : 'yes', click); return }
@@ -1653,6 +1667,8 @@ function queuedNow() {
   })
 }
 const queuedBubbles = computed(() => queuedList.value.filter(q => !q.note))
+// An answer of a `choices` card on its way, or cancelled: the card follows (syncChoices).
+watch(() => queuedBubbles.value.map(q => q.raw).join('\0'), () => nextTick(syncChoices), { flush: 'post' })
 // wherdr's own notes in Claude's queue (a card's outcome, a wake), tagged like
 // their row in the conversation: Claude's Send now has the message it sends (WHR-550).
 const queuedNotes = computed(() => queuedList.value.filter(q => q.note))
@@ -2000,7 +2016,7 @@ defineExpose({ scrollToEnd, reload: () => setTimeout(loadChat, 400), focusSearch
         auto-scroll-icon="i-lucide-arrow-down"
         :ui="MSGS_UI"
       >
-        <div ref="listEl" class="chat-list" :class="[readOnly ? 'no-reply' : 'can-reply', { asking: asked, skeleton }]" @click="onListClick" @keydown="onListKey">
+        <div ref="listEl" class="chat-list" :class="[readOnly ? 'no-reply' : 'can-reply', { asking: asked, skeleton }]" @pointerdown="onListPress" @click="onListClick" @keydown="onListKey">
           <div v-if="shownUnavailable === 'not_found' && firstPrompt" class="msg-user-wrap" data-testid="first-prompt">
             <MsgAttachments :srcs="[]" :files="[]" :text="firstPrompt" />
             <UChatMessage

@@ -24,9 +24,11 @@ const AGY_WORKING = /\besc(?:ape)? to cancel\b/i
 const AGY_SPINNER = /^\s*[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏⣾⣽⣻⢿⡿⣟⣯⣷]\s+\S.*(?:\.\.\.|…)/m
 const AGY_RUNNING = /^\s*●\s+\[\d{2}:\d{2}:\d{2}\]\s+.*\brunning\s*$/m
 const NUMBERED_OPTION = /^\s*[❯›>]?\s*\d{1,2}\.\s+\S/m
-// Claude's folder-trust box: unnumbered options, so it needs the non-strict reading
-// even while core reports no status.
-const TRUST_FOLDER = /Is this a project you created or one you trust\?[\s\S]*Yes, I trust this folder/
+// Claude's trust boxes (its own folder; a folder added with --add-dir, WHR-648):
+// unnumbered options ("❯ No, exit / Yes, add it"), so they need the non-strict
+// reading even while core reports no status. Wraps to more lines on a narrow screen.
+const TRUST_DIALOG = /Is\s+this\s+a\s+(?:project|directory|folder)\s+you\s+created\s+or\s+one\s+you\s+trust\?[\s\S]*^\s*(?:❯\s*)?(?:\d+\.\s+)?Yes,/m
+export const asksTrust = (text: string) => TRUST_DIALOG.test(text.trimEnd().split('\n').slice(-40).join('\n'))
 // Antigravity's unnumbered `>` picker (workspace trust, permissions): its
 // navigation legend is what distinguishes it from the plain `>` input prompt.
 const AGY_PICKER = /(?:↑\/↓\s*Navigate\s*·\s*enter\s*(?:Confirm|Select)|Do you trust the contents of this project\?)/i
@@ -51,7 +53,7 @@ export function readCoreScreen(text: string, agent: string | null | undefined, s
     choices = agent === 'omp' ? parseOmpPrompt(text) : parseChoices(text, {
       agent,
       strict: status !== 'blocked'
-        && !(agent === 'claude' && TRUST_FOLDER.test(tail))
+        && !(agent === 'claude' && asksTrust(text))
         && !(agent === 'agy' && AGY_PICKER.test(tail)),
     })
     if (choices) choices.identity = looseIdentity(choices)
@@ -240,6 +242,8 @@ export function createCoreScreens(deps: CoreScreenDeps) {
         c.open = status !== 'blocked' && status !== 'working'
         const choices = r.choices && r.interaction === 'native' ? await withTranscript(deps, p, r.choices, c.text) : null
         if (r.status) p.status = r.status
+        // A task's agent at a trust box wherdr leaves to the user: its task waits (pmMechanic's syncWaits).
+        if (r.status === 'blocked' && p.task && !p.wait && p.agent === 'claude' && asksTrust(c.text)) p.wait = 'permission'
         const error = parsed.error
         if (error) p.error = error
         else delete p.error

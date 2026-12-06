@@ -11,7 +11,7 @@ import type { ExecResult, ShellExec } from '../server/utils/fsx'
 import { forgetQuotas, readQuotas } from '../server/utils/quotas'
 import type { QuotaMachine } from '../server/utils/quotas'
 
-const fixture = vi.hoisted(() => ({ machines: [] as QuotaMachine[], local: false, spawn: vi.fn() }))
+const fixture = vi.hoisted(() => ({ machines: [] as QuotaMachine[], local: false, reads: 0, spawn: vi.fn() }))
 vi.mock('node:child_process', async (original) => ({
   ...await original<typeof import('node:child_process')>(), spawn: fixture.spawn,
 }))
@@ -20,8 +20,14 @@ vi.mock('../server/utils/env', async (original) => ({
 }))
 vi.mock('../server/utils/coreQuotaMachines', async (original) => {
   const { coreQuotaMachines } = await original<typeof import('../server/utils/coreQuotaMachines')>()
-  return { coreQuotaMachines: async (deps: Parameters<typeof coreQuotaMachines>[0]) =>
-    fixture.local ? coreQuotaMachines(deps) : fixture.machines }
+  return {
+    coreQuotaMachines: async (deps: Parameters<typeof coreQuotaMachines>[0]) => {
+      fixture.reads++
+      return fixture.local ? coreQuotaMachines(deps) : fixture.machines
+    },
+    coreQuotaMachineKeys: (deps: Parameters<typeof coreQuotaMachines>[0]) =>
+      (fixture.local ? deps.machines() : fixture.machines).map(m => m.key),
+  }
 })
 vi.mock('../server/utils/coreAdminDeps', () => ({
   coreAdminDeps: () => ({ machines: () => coreState([], [], {}, 'Local').machines }),
@@ -31,6 +37,7 @@ const now = Date.UTC(2026, 11, 2, 12)
 const hour = 3600_000
 const observed = now - 2 * hour
 const exec = vi.fn<ShellExec>()
+const hex = (name: string) => Buffer.from(name).toString('hex')
 let home: string
 let machine: string
 let account: string
@@ -87,7 +94,8 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'] })
   vi.setSystemTime(now)
   home = fs.mkdtempSync(path.join(os.tmpdir(), 'quota-refresh-'))
-  machine = `fixture-machine-${++n}`
+  machine = hex(`fixture-machine-${++n}`)
+  fixture.reads = 0
   account = `synthetic-account-${n}`
   exec.mockReset().mockResolvedValue(reply())
   fixture.machines = [{ key: machine, label: 'Fixture', home, local: false, status: 'online', fs: localFs, exec }]
@@ -135,6 +143,22 @@ it.each([undefined, null, {}, { machine: null }, { machine: 0 }])(
   },
 )
 
+it.each(['not-hex', 'ab'.repeat(256), hex('unknown-machine')])(
+  'refuses the machine key %s before any read or cache entry', async (key) => {
+    rollout()
+    await expect(refresh(key)).rejects.toMatchObject({ code: 'bad_machine' })
+    expect(fixture.reads).toBe(0)
+    expect(exec).not.toHaveBeenCalled()
+  },
+)
+
+it('does not replay a refusal once the machine is known', async () => {
+  rollout()
+  await expect(refresh(hex('added-machine'))).rejects.toMatchObject({ code: 'bad_machine' })
+  fixture.machines[0]!.key = hex('added-machine')
+  expect(await refresh(hex('added-machine'))).toMatchObject({ outcome: 'refreshed' })
+})
+
 it.each([
   ['stale percentage', { reset: now + hour }],
   ['expired limit', { used: 100, limited: true }],
@@ -156,8 +180,42 @@ it.each([
   expect(exec.mock.calls[0]?.[2]?.input?.toString()).toContain(
     '"method":"account/rateLimits/read","id":2,"params":{"excludeResetCreditDetails":true}',
   )
+  vi.setSystemTime(now + 30_000)
   expect(await refresh()).toEqual({ outcome: 'current' })
   expect(exec).toHaveBeenCalledTimes(1)
+})
+
+it('replays the last answer within 30 seconds without reading the machine again', async () => {
+  rollout()
+  expect(await refresh()).toMatchObject({ outcome: 'refreshed' })
+  const scans = vi.spyOn(localFs, 'statMany')
+  try {
+    vi.setSystemTime(now + 30_000 - 1)
+    expect(await refresh()).toMatchObject({ outcome: 'refreshed' })
+    expect(scans).not.toHaveBeenCalled()
+    vi.setSystemTime(now + 30_000)
+    expect(await refresh()).toEqual({ outcome: 'current' })
+    expect(scans).toHaveBeenCalled()
+    expect(exec).toHaveBeenCalledTimes(1)
+  } finally {
+    scans.mockRestore()
+  }
+})
+
+it('keeps the account binding when a rollout vanishes before its stat', async () => {
+  rollout()
+  rollout({ name: 'vanished' })
+  const vanished = path.join(home, '.codex/sessions/2026/12/02/rollout-vanished.jsonl')
+  const statMany = localFs.statMany
+  const scans = vi.spyOn(localFs, 'statMany').mockImplementation(async (ps) => {
+    fs.rmSync(vanished, { force: true })
+    return statMany(ps)
+  })
+  try {
+    expect(await refresh()).toMatchObject({ outcome: 'refreshed' })
+  } finally {
+    scans.mockRestore()
+  }
 })
 
 it('preserves the old event time after a failed read and throttles retries for the account', async () => {
@@ -165,7 +223,8 @@ it('preserves the old event time after a failed read and throttles retries for t
   exec.mockResolvedValueOnce({ code: 1, stdout: Buffer.alloc(0) })
   expect(await refresh()).toEqual({ outcome: 'failed' })
   expect((await readQuotas()).codex).toMatchObject({ at: observed, five: { used: 77 } })
-  vi.setSystemTime(now + 15 * 60_000 - 1)
+  // An explicit answer is replayed for 30 seconds, so ask just before that.
+  vi.setSystemTime(now + 15 * 60_000 - 30_000)
   expect(await refresh()).toEqual({ outcome: 'throttled' })
   expect(exec).toHaveBeenCalledTimes(1)
   vi.setSystemTime(now + 15 * 60_000)
@@ -178,9 +237,9 @@ it('shares the passive refresh throttle with explicit requests on another machin
   const pending = pendingRead()
   expect((await readQuotas()).codex).toMatchObject({ at: observed, limited: { resetsAt: now + hour } })
   await pending.startedRead
-  expect(await refresh('unknown-machine')).toEqual({ outcome: 'unsupported' })
-  fixture.machines.push({ key: 'second-machine', label: 'Second', home, local: false, status: 'online', fs: localFs, exec })
-  expect(await refresh('second-machine')).toEqual({ outcome: 'throttled' })
+  const second = hex('second-machine')
+  fixture.machines.push({ key: second, label: 'Second', home, local: false, status: 'online', fs: localFs, exec })
+  expect(await refresh(second)).toEqual({ outcome: 'throttled' })
   pending.finish()
   await vi.waitFor(async () => expect((await readQuotas()).codex).toMatchObject({ five: { used: 3 } }))
   expect(exec).toHaveBeenCalledTimes(1)
@@ -221,15 +280,14 @@ it('coalesces concurrent explicit requests for the same machine and account', as
     const first = refresh()
     await pending.startedRead
     const second = refresh()
-    // Each request reads the rollout head and tail before entering the gate.
-    await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(4))
-    await read.mock.results[3]?.value
-    await new Promise<void>(resolve => setImmediate(resolve))
     pending.finish()
     const results = await Promise.all([first, second])
     expect(results[0]).toMatchObject({ outcome: 'refreshed' })
     expect(results[1]).toEqual(results[0])
     expect(exec).toHaveBeenCalledTimes(1)
+    // The second request joins the first without scanning the machine:
+    // one head and one tail read of the rollout, then the post-reply check.
+    expect(read).toHaveBeenCalledTimes(4)
   } finally {
     read.mockRestore()
   }

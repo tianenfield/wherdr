@@ -71,27 +71,38 @@ const fieldFocused = ref(false)
 let pointerHeld = false
 let collapseAfterPress = false
 let collapseFrame = 0
+let collapseTimer: ReturnType<typeof setTimeout> | undefined
+// When the last press ended: a finger's blur comes after it (see fieldBlur).
+let releasedAt = 0
 function fieldFocus() {
   cancelAnimationFrame(collapseFrame)
+  clearTimeout(collapseTimer)
   collapseAfterPress = false
   fieldFocused.value = true
+}
+function collapse() {
+  collapseFrame = requestAnimationFrame(() => {
+    collapseFrame = 0
+    fieldFocused.value = document.activeElement === ta.value
+  })
 }
 function fieldBlur() {
   // A press outside the empty editor blurs it before the click is delivered.
   // Keep that press's target still; collapsing now can move an answer away
-  // from the finger and lose the first quote. Keyboard blur stays immediate.
+  // from the finger and lose the tap. A finger's blur comes with the
+  // mouse events that follow its touch, after the press ended: the field
+  // folds once that click is through. Keyboard blur stays immediate.
   if (coarse.value && pointerHeld) collapseAfterPress = true
+  else if (coarse.value && Date.now() - releasedAt < 600) collapseTimer = setTimeout(collapse, 300)
   else fieldFocused.value = false
 }
 function holdEditor() { pointerHeld = true }
 function releaseEditor() {
   pointerHeld = false
+  releasedAt = Date.now()
   if (!collapseAfterPress) return
   collapseAfterPress = false
-  collapseFrame = requestAnimationFrame(() => {
-    collapseFrame = 0
-    fieldFocused.value = document.activeElement === ta.value
-  })
+  collapse()
 }
 onMounted(() => {
   document.addEventListener('pointerdown', holdEditor, true)
@@ -103,6 +114,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('pointerup', releaseEditor, true)
   window.removeEventListener('pointercancel', releaseEditor, true)
   cancelAnimationFrame(collapseFrame)
+  clearTimeout(collapseTimer)
 })
 // Android can dismiss the keyboard while leaving the textarea focused.
 watch(kbOpen, open => { if (!open) fieldFocused.value = false })

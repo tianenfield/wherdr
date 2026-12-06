@@ -9,7 +9,7 @@
 // (its first message typed or failed), at most startGapMs, so that several Claude
 // sessions starting at once (the v2 import card) do not slow each other past the bound.
 import { HerdrError } from './herdr'
-import { sendFirstMessage, type CoreAdminDeps } from './coreCreate'
+import { isDialog, sendFirstMessage, type CoreAdminDeps } from './coreCreate'
 import type { PmStore } from './pmStore'
 
 export type FirstDeps = CoreAdminDeps & { store: FirstStore, startGapMs?: number }
@@ -45,9 +45,12 @@ const statusOf = (t: { status?: string | { state?: string } | null }) => (typeof
 // inArgv: the messages went on its command line (a fresh Claude, Codex or omp): only watched
 // until its session is up (idle or working), so that a start that never comes up says so.
 // A terminal.get that fails (a timeout, the machine briefly unreachable) is retried.
+// A dialog on its screen (Claude's trust box for the repository added with --add-dir,
+// WHR-648) is the user's to answer: never given up while it waits, its log says so once.
 export async function deliverFirst(deps: FirstDeps, key: string, address: string, texts: string[], up: () => void = () => {}, inArgv = false): Promise<'sent' | 'failed'> {
-  const limit = deps.queueWatchMs ?? 600_000, end = Date.now() + limit
-  let i = 0, why = '', queued = false
+  const limit = deps.queueWatchMs ?? 600_000
+  let end = Date.now() + limit
+  let i = 0, why = '', queued = false, toldDialog = false
   while (inArgv || i < texts.length) {
     let r: keyof typeof WHY | 'sent' = 'unreachable'
     const t = await deps.call<{ state?: string, status?: string | { state?: string } | null }>('terminal.get', { terminal: address }, 3000).catch(() => undefined)
@@ -56,7 +59,8 @@ export async function deliverFirst(deps: FirstDeps, key: string, address: string
       if (inArgv) {
         const s = statusOf(t)
         if (s === 'idle' || s === 'working') break
-        r = s === 'blocked' ? 'dialog' : 'skipped'
+        const screen = s === 'blocked' ? '' : String((await deps.call<{ text?: string }>('terminal.read', { terminal: address, lines: 40 }, 3000).catch(() => null))?.text || '')
+        r = s === 'blocked' || isDialog(screen) ? 'dialog' : 'skipped'
       } else {
         const sent = await sendFirstMessage(deps, address, texts[i]!).catch(() => 'skipped' as const)
         if (sent === 'sent') { i++; up(); if (i < texts.length) await left(deps, key, address, texts.slice(i)); continue }
@@ -65,10 +69,13 @@ export async function deliverFirst(deps: FirstDeps, key: string, address: string
         r = sent
       }
     }
+    if (r === 'dialog') end = Date.now() + limit
     if (Date.now() >= end) { why = `it was not ready after ${Math.round(limit / 60_000)} min`; break }
-    if (!queued && texts.length) {
+    if (texts.length && (!queued || (r === 'dialog' && !toldDialog))) {
+      const then = r === 'dialog' ? 'waits until it is answered' : inArgv ? 'given at its start, watched until its session is up' : 'typed once it is ready'
+      await log(deps, key, `first message ${queued ? 'still queued' : 'queued'} (${WHY[r as keyof typeof WHY]}): ${then}`)
       queued = true
-      await log(deps, key, `first message queued (${WHY[r as keyof typeof WHY]}): ${inArgv ? 'given at its start, watched until its session is up' : 'typed once it is ready'}`)
+      toldDialog ||= r === 'dialog'
     }
     await sleep((deps.pollMs ?? 500) * 2)
   }

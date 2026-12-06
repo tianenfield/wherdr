@@ -1,14 +1,16 @@
 // Content of the browser demo (wherdr.dev/demo): an invented session with
-// Alfred, two projects and their coordinators, three task agents, another
-// agent and a dev server (the projects' tasks: projects.ts). Everything here is fiction, in
+// Alfred, three projects and their coordinators, four task agents, another
+// agent and a dev server (the projects' tasks: projects.ts). The third
+// project's coordinator and task agent run on a second machine, offline. Everything here is fiction, in
 // English, with no real path, machine, person or conversation.
-import type { BackgroundJob, ChatItem, ModelInfo, OmpToolView, Pane, Quotas, Tab, Workspace } from '#shared/types'
+import type { BackgroundJob, ChatItem, MachineInfo, ModelInfo, OmpToolView, Pane, Quotas, Tab, Workspace } from '#shared/types'
 import type { TaskAgent } from '#shared/pm/taskAgents'
 
 export const HOME = '/Users/demo'
 const REPO = `${HOME}/code/acme-api`
 const WT = `${HOME}/.wherdr/worktrees`
 const WEB = `${HOME}/code/acme-web`
+const DOCS = `${HOME}/code/acme-docs`
 
 export const ALFRED = 'w0:p1'
 export const COORD = 'w1:p1'
@@ -17,6 +19,15 @@ export const CODEX = 'w2:p1'
 export const OMP = 'w3:p1'
 export const CLAUDE_WEB = 'w4:p1'
 export const DEV_SERVER = 'w4:p2'
+// The offline machine: its last known terminals (herdr-core keeps them until it is back).
+export const REMOTE = 'mac-mini'
+export const DOCS_COORD = `${REMOTE}~w6:p1`
+export const DOCS_WORKER = `${REMOTE}~w7:p1`
+
+export const machines = (): MachineInfo[] => [
+  { key: '', label: 'studio', local: true, status: 'online', error: null },
+  { key: REMOTE, label: REMOTE, local: false, status: 'offline', error: null },
+]
 
 export const MODELS: Record<string, ModelInfo> = {
   claude: { id: 'claude-sonnet-4-5', label: 'Sonnet 4.5', effort: 'high' },
@@ -32,17 +43,20 @@ export function workspaces(): Workspace[] {
     { id: 'w3', label: 'Fix the flaky CSV export test', number: 3, status: null, worktree: true, repo: REPO, repoName: 'acme-api', branch: 'hp/acme-api/t-0013-flaky-export' },
     { id: 'w4', label: 'acme-web', number: 4, status: null, worktree: false, repo: WEB, repoName: 'acme-web', branch: 'main' },
     { id: 'w5', label: 'acme-web', number: 5, status: null, worktree: false },
+    { id: `${REMOTE}~w6`, machine: REMOTE, label: 'acme-docs', number: 6, status: null, worktree: false },
+    { id: `${REMOTE}~w7`, machine: REMOTE, label: 'Search across the guides', number: 7, status: null, worktree: true, repo: DOCS, repoName: 'acme-docs', branch: 'task/DOCS-4' },
   ]
 }
 
-const one = (ws: string, pane: string): Tab => ({
-  id: `${ws}:t1`, workspace: ws, label: '1', number: 1,
+const one = (ws: string, pane: string, machine?: string): Tab => ({
+  id: `${ws}:t1`, workspace: ws, label: '1', number: 1, ...(machine ? { machine } : {}),
   layout: { tab: `${ws}:t1`, workspace: ws, zoomed: false, focused: pane, area: { x: 0, y: 0, width: 160, height: 48 }, panes: [{ pane, rect: { x: 0, y: 0, width: 160, height: 48 } }], splits: [] },
 })
 
 export function tabs(): Tab[] {
   return [
     one('w0', ALFRED), one('w1', COORD), one('w5', WEB_COORD), one('w2', CODEX), one('w3', OMP),
+    one(`${REMOTE}~w6`, DOCS_COORD, REMOTE), one(`${REMOTE}~w7`, DOCS_WORKER, REMOTE),
     {
       id: 'w4:t1', workspace: 'w4', label: '1', number: 1,
       layout: {
@@ -67,6 +81,9 @@ export function panes(now: number): Pane[] {
     pane({ id: OMP, workspace: 'w3', agent: 'omp', cwd: `${WT}/API-13`, status: 'blocked', model: MODELS.omp, stateSeq: 9, bornAt: now - 1500_000, coreAddress: 'demo/omp', task: 'API-13', role: 'worker', since: now - 2 * 60_000, prompt: approval('npm test -- export.spec.ts --repeat 20') }),
     pane({ id: CLAUDE_WEB, workspace: 'w4', agent: 'claude', cwd: WEB, status: 'done', model: MODELS.claude, stateSeq: 8, bornAt: now - 2400_000, coreAddress: 'demo/claude-web', task: 'WEB-7', role: 'worker', background: '1 shell, 1 agent, 1 teammate' }),
     pane({ id: DEV_SERVER, workspace: 'w4', agent: null, cwd: WEB, command: 'npm run dev', status: null, agentSession: null }),
+    // Their last known state: the coordinator and the task's agent were at work when it went offline.
+    pane({ id: DOCS_COORD, machine: REMOTE, workspace: `${REMOTE}~w6`, agent: 'claude', cwd: `${HOME}/.wherdr/coordinators/DOCS`, status: 'working', model: MODELS.claude, stateSeq: 10, bornAt: now - 2000_000, coreAddress: 'mac-mini/coord-docs', preview: 'Putting an agent on DOCS-4.' }),
+    pane({ id: DOCS_WORKER, machine: REMOTE, workspace: `${REMOTE}~w7`, agent: 'claude', cwd: `${WT}/DOCS-4`, status: 'working', model: MODELS.claude, stateSeq: 11, bornAt: now - 1200_000, coreAddress: 'mac-mini/docs', task: 'DOCS-4', role: 'worker', since: now - 15 * 60_000, preview: 'Indexing the guides' }),
   ]
 }
 
@@ -89,6 +106,7 @@ export const taskAgents = (): Record<string, TaskAgent> => ({
   'demo/codex': { task: 'API-12', shown: 'API-12', title: 'Per-key rate limits on the public API', role: 'dev' },
   'API-13#worker': { task: 'API-13', shown: 'API-13', title: 'Fix the flaky CSV export test', role: 'dev' },
   'demo/claude-web': { task: 'WEB-7', shown: 'WEB-7', title: 'Dark mode toggle on the settings page', role: 'dev' },
+  'mac-mini/docs': { task: 'DOCS-4', shown: 'DOCS-4', title: 'Search across the guides', role: 'dev' },
 })
 
 // The notes the agents wrote (GET /api/notes, NotesPanel.vue).

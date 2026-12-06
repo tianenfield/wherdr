@@ -108,7 +108,9 @@ in the project's General tab (*[WHR] wherdr*; the tooltip reads *Coordinator of 
 ([Project management](project-management.md)). A tap opens its conversation, shown as selected
 while it is open. A coordinator whose terminal ended (its machine restarted, say) stays, marked
 *Stopped*: a tap offers *Resume the conversation* (its last one, with the agent that ran it and
-the same options) or *New conversation*. One that never started (a workspace just added whose
+the same options) or *New conversation*. One whose machine is offline keeps its place with a grey square and
+*Offline · mac-mini* (*Reconnecting… · mac-mini* while core reconnects) in place of its last
+state, the conversation header's words, back to normal by itself once the machine is online. One that never started (a workspace just added whose
 start failed, say) shows *Not started* with **Start**, which launches it with its saved agent; right
 after a failed start its row says *Did not start* and herdr-core's reason in full, with
 **Start again**. One whose first message never reached its session
@@ -215,7 +217,8 @@ The tabs hide when they would show a single machine. A machine's actions (New ag
 Reconnect, Machine settings) open on a right click or long press of its tab. With the tabs hidden,
 the list shows no machine chips while every machine is online: the New sheet picks the machine.
 An offline or reconnecting machine gets one compact line at the bottom (state, name, known
-agents) with **Reconnect**. Claude quota setup lives in Settings › Agents only.
+agents) with **Reconnect**. A task's agent on it keeps its card in its group (Working, say), its square grey
+and *Offline · mac-mini* in place of its last message, until the machine is back. Claude quota setup lives in Settings › Agents only.
 Settings › Appearance › Home screen › **Machine tabs** orders the tabs, hides some of them, or
 hides them all. In **Groups**, create a named selection of machines; groups follow you across
 devices; deleting a group puts the projects shown in it back to Automatic.

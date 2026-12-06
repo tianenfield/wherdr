@@ -7,7 +7,9 @@ Claude Code, Codex, Devin, Command Code, Antigravity and Hermes Agent terminals 
 [herdr-core › Conversations](core.md#conversations).
 
 - **Conversation view**: the agent's real transcript (Claude Code, Codex, Devin, Command Code, Antigravity and Hermes Agent), rendered as
-  Markdown, with grouped tool calls, images (full-screen viewer with pinch / wheel zoom and pan),
+  Markdown, with grouped tool calls, images (full-screen viewer with pinch / wheel zoom and pan; it closes
+  with its cross, Escape, a tap outside the image and, on a phone, a swipe down or the back gesture,
+  and closing it leaves the sheet it was opened from open, such as Tasks to review or a task's sheet),
   timestamps, search and infinite scroll back to the first message (Command Code follows the bounded
   reads described under [herdr-core › Conversations](core.md#conversations)). Every message shows its time,
   muted and always on the right: under your messages, at the end of the agent reply's action
@@ -380,10 +382,15 @@ choices "Rate limits" | "CSV export" | "Both"
 
 A tap sends that option at once as your reply, quoted to the last question written before the
 block (to the whole message when there is none), the same as typing it; to add words, type your
-own reply in the message field instead. The buttons stay live
+own reply in the message field instead. The option answered is the one your finger went down
+on, even if the page moves before the tap ends (the message field folding as it loses focus),
+and from the tap the card takes no other answer while yours is on its way; Cancel on that
+message puts the card back live. The buttons stay live
 until a sent message answers them, even when the agent wrote another message below (a wake, a
 report); then they are greyed, the answer given marked. A `wherdr` block with a line wherdr does not understand (a
-missing quote, no option or more than four, an option over 80 characters, an unknown kind) shows as ordinary code.
+missing quote, no option or more than four, an option over 120 characters, an unknown kind) shows as ordinary code.
+Agents are told 80 characters per option and 200 per question; the cards draw up to 120 and 250, so
+a near miss still shows as a card, a long option wrapping inside its button.
 
 **Several questions in one card.** When an agent has several questions at once (a plan to
 settle, say), it asks them in one `questions` card instead of a numbered list or one message

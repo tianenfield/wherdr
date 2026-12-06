@@ -165,19 +165,22 @@ interface SendOptions {
 export async function coreSend(deps: CoreInputDeps, b: { pane_id?: unknown, text?: unknown, pastes?: unknown, client_id?: unknown, force?: unknown }, options: SendOptions = {}) {
   // The held queue types with its own entry's id, which may be one it numbered itself ("held-…"): no ID of the sender's.
   const id = options.held ? (typeof b.client_id === 'string' && CLIENT_ID.test(b.client_id) ? b.client_id : null) : suppliedClientId(b.client_id)
-  const p = target(deps, b.pane_id)
-  const terminal = p.coreAddress!
   const text = typeof b.text === 'string' ? b.text : ''
   const mem = deps.delivered
   const recorded = id && mem?.find(id)
+  // A retry of a message already typed (same ID and text) is answered as sent
+  // before the pane is looked up: the pane may have closed, or its terminal
+  // moved, since the answer was lost.
+  if (recorded && matchesDeliveryText(recorded, text)) return { ok: true, started: null, delivered: true }
+  const p = target(deps, b.pane_id)
+  const terminal = p.coreAddress!
   const running = id && sending.get(id)
   const waiting = id && deps.held?.find(id)
-  if ((recorded && (recorded.terminal !== terminal || !matchesDeliveryText(recorded, text))) ||
+  if (recorded ||
       (running && (running.terminal !== terminal || running.text !== text)) ||
       (waiting && (waiting.terminal !== terminal || waiting.queued.text !== text))) {
     throw new HerdrError('delivery_conflict', 'This delivery ID belongs to a different terminal or message')
   }
-  if (recorded) return { ok: true, started: null, delivered: true }
   if (running) return running.run
   if (waiting && waiting.queued !== options.held) {
     if (waiting.queued.state === 'failed') {

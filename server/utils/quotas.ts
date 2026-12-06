@@ -32,7 +32,7 @@ import { readDismissed } from './claudeSetup'
 import type { ExecResult, MachineFs } from './fsx'
 import { HerdrError } from './herdr'
 import type { Machine } from './machines'
-import { coreQuotaMachines } from './coreQuotaMachines'
+import { coreQuotaMachineKeys, coreQuotaMachines } from './coreQuotaMachines'
 import { coreFailureKind } from './coreTranscripts'
 import { fmt } from '../../shared/message'
 import { type KnownWeek, type WeekReading, codexWeekWindow } from '../../shared/codexStatus'
@@ -44,6 +44,7 @@ export type QuotaMachine = Pick<Machine, 'key' | 'label' | 'local' | 'status' | 
 
 // Lazy: coreAdminDeps reaches state.ts, which itself registers into this module.
 const coreMachines = async () => coreQuotaMachines((await import('./coreAdminDeps')).coreAdminDeps())
+const coreMachineKeys = async () => coreQuotaMachineKeys((await import('./coreAdminDeps')).coreAdminDeps())
 
 const TTL = 30000
 let cache: { at: number, q: Quotas } | null = null
@@ -499,14 +500,14 @@ async function fetchCodexQuota(m: QuotaMachine, account: string, signal?: AbortS
   return { outcome: 'refreshed', observation }
 }
 
-async function refreshCodex(m: QuotaMachine, snapshot: CodexSnapshot, now: number, signal?: AbortSignal): Promise<RefreshResult> {
+async function refreshCodex(m: QuotaMachine, snapshot: CodexSnapshot, now: number, explicit = false, signal?: AbortSignal): Promise<RefreshResult> {
   const account = snapshot.account
   if (!available(m) || !account) return { outcome: 'unsupported' }
   const pending = refreshing.get(account)
   if (pending) return sameTarget(m, pending.machine) ? pending.result : { outcome: 'throttled' }
   const reading = snapshot.q?.account === account ? snapshot.q : null
   const best = fresher(reading, boundRefresh(m, snapshot))
-  if (!needsRefresh(best, now, Boolean(signal))) return { outcome: 'current' }
+  if (!needsRefresh(best, now, explicit)) return { outcome: 'current' }
   if (!mayRefresh(account, now)) return { outcome: 'throttled' }
   const result = fetchCodexQuota(m, account, signal)
     .catch((): RefreshResult => ({ outcome: 'failed' }))
@@ -516,7 +517,29 @@ async function refreshCodex(m: QuotaMachine, snapshot: CodexSnapshot, now: numbe
 }
 
 const REFRESH_DEADLINE_MS = 60_000
-export function refreshCodexQuota(key: string): Promise<RefreshResult> {
+// The last explicit answer of each machine, replayed for TTL: the account
+// throttle needs a scan of the machine's sessions (about 15 remote commands
+// through its background slots), so a polling client must not trigger one
+// per request.
+const explicitReads = new Map<string, { at: number, result: Promise<RefreshResult> }>()
+// A machine key is the hex of its name ('' for this machine), see shared/coreState.ts.
+const MACHINE_KEY = /^(?:[0-9a-f]{2}){0,255}$/
+export async function refreshCodexQuota(key: string): Promise<RefreshResult> {
+  // Refused before any machine read or cache entry, so the cache only ever
+  // holds known machines.
+  if (!MACHINE_KEY.test(key) || !(await coreMachineKeys()).includes(key)) {
+    throw new HerdrError('bad_machine', 'Unknown machine')
+  }
+  const now = Date.now()
+  for (const [k, r] of explicitReads) if (now - r.at >= TTL || r.at > now) explicitReads.delete(k)
+  const recent = explicitReads.get(key)
+  if (recent) return recent.result
+  const result = readAndRefresh(key)
+  explicitReads.set(key, { at: now, result })
+  return result
+}
+
+function readAndRefresh(key: string): Promise<RefreshResult> {
   const controller = new AbortController()
   const deadline = Promise.withResolvers<RefreshResult>()
   const timer = setTimeout(() => {
@@ -531,7 +554,7 @@ export function refreshCodexQuota(key: string): Promise<RefreshResult> {
     const snapshot = await readCodexMachine(m.fs, m.home)
     signal.throwIfAborted()
     if (refreshed.has(key) && !boundRefresh(m, snapshot)) forgetQuotas()
-    return refreshCodex(m, snapshot, Date.now(), signal)
+    return refreshCodex(m, snapshot, Date.now(), true, signal)
   }
   return Promise.race([refresh(), deadline.promise])
     .catch((): RefreshResult => ({ outcome: 'failed' }))
@@ -560,8 +583,9 @@ export async function readCodexMachine(fs: MachineFs, home: string, memo?: Codex
   const recent = files.map((f, i) => ({ f, s: st[i] })).filter(x => x.s && x.s.isFile)
     .sort((a, b) => b.s!.mtimeMs - a.s!.mtimeMs).slice(0, 6)
   // End of each file: 64 KiB is usually enough (one token_count per
-  // reply), 512 KiB at most if nothing is there.
-  let incomplete = st.some(s => !s)
+  // reply), 512 KiB at most if nothing is there. A file gone between `ls`
+  // and `stat` is no longer a session: skip it rather than drop the binding.
+  let incomplete = false
   const readings = await Promise.all(recent.map(async ({ f, s }) => {
     const head = await readHead(fs, f, s!.size).catch((e) => {
       incomplete = true

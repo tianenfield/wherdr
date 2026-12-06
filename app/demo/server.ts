@@ -88,7 +88,7 @@ export class DemoServer {
 
   // ---------------------------------------------------------------- live state
   state(): HerdrState {
-    return { ok: true, ready: true, workspaces: this.workspaces, tabs: this.tabs, panes: this.panes.map(p => ({ ...p })) }
+    return { ok: true, ready: true, workspaces: this.workspaces, tabs: this.tabs, panes: this.panes.map(p => ({ ...p })), machines: S.machines() }
   }
 
   onState(fn: Listener) {
