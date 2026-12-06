@@ -107,6 +107,7 @@ export async function board(store: PmStore, known: MachineInfo[] = []): Promise<
 // GET /api/pm/board?view=summary&projects=A,B: the board's cards of these projects (all when none named) without
 // what only a sheet needs (boardSummary.ts), in the board's own order, the same cards the full board lists:
 // the projects are chosen before any card is built, so a small filter costs a small share of the board.
+// Without a filter the saving is on the wire only: every chosen card is still built whole, then trimmed.
 // A name that is no project of this wherdr is refused, never read as an empty project.
 export async function boardSummary(store: PmStore, known: MachineInfo[] = [], names?: string[]): Promise<BoardSummary> {
   const projects = await store.projects()

@@ -3,6 +3,7 @@
 // reports, times), each with the one native answer to "does this wait for the user" (`waitsOnYou`,
 // the rule of Tasks to handle) and the user's snooze or dismissal (`hidden`). A pure projection of
 // the cards the board already builds: the server (pmBoard.ts) picks the tasks, this keeps the shape.
+// It saves bytes on the wire; only the project filter saves the work of building cards (pmBoard.ts boardSummary).
 import { cardStatus, needsPerson, waitsOnYou, type Card, type CardStatus, type BoardProject } from './board'
 import { KEY_RE } from './project'
 
@@ -64,7 +65,9 @@ export const summaryProject = (p: BoardProject): BoardSummaryProject => ({
   ...(p.kind ? { kind: p.kind } : {}), ...(p.workspace ? { workspace: p.workspace } : {}),
 })
 
-// A card as the summary tells it. No agent's live state is known to the server (waitsOnYou's `working`).
+// A card as the summary tells it, field by field on purpose: a field added to Card stays off the
+// summary until it is named here, so a heavy or private one never reaches it by omission.
+// No agent's live state is known to the server (waitsOnYou's `working`).
 // enabled: project management is on; off, nothing waits for the user (GET /api/pm/handle lists none), the card says the rest.
 export function summaryCard(c: Card, enabled = true): SummaryCard {
   const status = cardStatus(c)
