@@ -42,11 +42,11 @@ export const EVENTS_DEFAULT_LIMIT = 50
 export const EVENTS_MAX_LIMIT = 100
 
 // A wait: its cause and the step it is in, so a move from one owner gate to the next is the end of one wait and the start of another.
-interface Wait { cause: TaskEventCause, step?: number }
+export interface Wait { cause: TaskEventCause, step?: number }
 // The task is waiting for the user, and why. A task that never started has no agent and no run: a held one waits
 // for the engine, and the user may remove it (removeRefusal), so it tells nothing: a removed task's events would
 // leave without a trace.
-function ownerWait(t: Task | undefined): Wait | undefined {
+export function ownerWait(t: Task | undefined): Wait | undefined {
   if (!t?.step?.started || t.step.done || !waitsForUser(t)) return
   const step = t.step.at, r = t.step.yourTurn?.reason
   if (t.stopped) return { cause: 'stopped', step }
@@ -55,14 +55,16 @@ function ownerWait(t: Task | undefined): Wait | undefined {
 }
 // Parked on another task or for room. A task that ended waits for nothing: closing a parked task ends its wait.
 const dependency = (t: Task | undefined): Wait | undefined => (t?.parked && !t.step?.done ? { cause: t.parked.room ? 'room' : 'task' } : undefined)
-const same = (a: Wait | undefined, b: Wait | undefined) => a?.cause === b?.cause && a?.step === b?.step
+export const sameWait = (a: Wait | undefined, b: Wait | undefined) => a?.cause === b?.cause && a?.step === b?.step
 
 // The events a write makes: the task on disk (none: a new file) to the task
 // written. Each is an edge, so a write that changes none of these makes none,
-// and a task that blocks and unblocks again makes a pair each time (unlike
-// stateChanges, which tells each change once). One write's events come in this
+// and a task that blocks and unblocks again makes a pair each time (the On state change command's
+// waits follow the same edge for the owner, onState.ts; its other events are told once per task). One write's events come in this
 // order: started, decided, unblocked, blocked, failed, done.
-export function taskEventDrafts(before: Task | null | undefined, after: Task): TaskEventDraft[] {
+// replaced: the workflow's edit replaced the task's step by another (replan): a wait of the owner at the same index with the
+// same cause is still another wait, an unblocked and a blocked.
+export function taskEventDrafts(before: Task | null | undefined, after: Task, replaced = false): TaskEventDraft[] {
   const was = before ?? undefined, s = after.step, step = s ? { step: s.at } : {}
   const out: TaskEventDraft[] = []
   if (s?.started && !was?.step?.started) out.push({ kind: 'started', ...step })
@@ -74,11 +76,11 @@ export function taskEventDrafts(before: Task | null | undefined, after: Task): T
   // so each unblocked names the cause and step of the blocked before it.
   for (const [on, of] of waits) {
     const w = of(was)
-    if (w && !same(w, of(after))) out.push({ kind: 'unblocked', ...(w.step !== undefined ? { step: w.step } : step), on, cause: w.cause })
+    if (w && ((replaced && on === 'owner') || !sameWait(w, of(after)))) out.push({ kind: 'unblocked', ...(w.step !== undefined ? { step: w.step } : step), on, cause: w.cause })
   }
   for (const [on, of] of waits) {
     const w = of(after)
-    if (w && !same(w, of(was))) out.push({ kind: 'blocked', ...(w.step !== undefined ? { step: w.step } : step), on, cause: w.cause })
+    if (w && ((replaced && on === 'owner') || !sameWait(w, of(was)))) out.push({ kind: 'blocked', ...(w.step !== undefined ? { step: w.step } : step), on, cause: w.cause })
   }
   const ended = !!s?.done && !was?.step?.done
   if (ended && s?.abandoned) out.push({ kind: 'failed', ...step, cause: 'abandoned' })
@@ -92,11 +94,14 @@ export function taskEventDrafts(before: Task | null | undefined, after: Task): T
 // disk's, or has none, gets the disk's, so the old decision is not told again and the watermark does not go down; a higher
 // one (a genuine next decision, whatever the clock says) stays. Equal counters are not ordered: they are either the same
 // decision or two writes that each made "the next" one from the same state, and the one on disk, committed first, is kept
-// (the other's decision is not told). Only this record: the rest of a stale copy is the store's existing lost-update
-// behaviour, unchanged.
+// (the other's decision is not told). A copy behind the disk's counter is the step from before that decision, so it keeps
+// the disk's whole step too (the gate the owner decided is not shown again, no wait is recorded or told for it, and the next
+// write from a newer copy does not tell the outstanding gate a second time). Only the step: the rest of a stale copy
+// (a log line it adds, say) is the store's existing lost-update behaviour, unchanged.
 export function keepDecision(disk: Task | null | undefined, t: Task): Task {
   const was = disk?.step?.decided, now = t.step?.decided
   if (!was || !t.step || (now && now.n > was.n)) return t
+  if (!now || now.n < was.n) return { ...t, step: disk!.step! }
   return { ...t, step: { ...t.step, decided: was } }
 }
 

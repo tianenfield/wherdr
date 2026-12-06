@@ -55,6 +55,9 @@ describe('taskEventDrafts: the transitions a write makes', () => {
     // A wait whose cause changes ends and begins again: an unblocked always names the cause of its blocked.
     expect(kinds(waiting(a), waiting(a, 'permission'))).toEqual(['unblocked:owner:question', 'blocked:owner:permission'])
     expect(kinds(waiting(a), waiting(a))).toEqual([]) // the same wait: nothing
+    // A workflow edit that replaced the step the task waits at by another gate of the owner: the same cause at the same index is still another wait.
+    expect(taskEventDrafts(waiting(a), waiting(a), true).map(d => [d.kind, d.on, d.cause].join(':'))).toEqual(['unblocked:owner:question', 'blocked:owner:question'])
+    expect(kinds(task({ step: step(), parked: { on: 'WEB-2', need: 'x', at: 1, before: [] } }), task({ step: step(), parked: { on: 'WEB-2', need: 'x', at: 1, before: [] } }))).toEqual([])
     // A failed action: the wait first, then the failure (the docs' order). A feature its coordinator closes has no step: nothing.
     const failedAction = { ...a, state: 'waiting' as const, waiting: 'x', step: step({ yourTurn: { reason: 'action' as const, badge: 'b' } }) }
     expect(kinds(a, failedAction)).toEqual(['blocked:owner:action', 'failed:action'])
@@ -82,6 +85,19 @@ describe('keepDecision: the decision counter orders a caller\'s copy against the
     expect(kept.step?.decided).toEqual(decided(2, 1000))
     expect(taskEventDrafts(disk, kept).filter(d => d.kind === 'decided')).toEqual([]) // the old one is not told again
     expect(keepDecision(disk, withDecision()).step?.decided).toEqual(decided(2, 1000)) // nor one with no decision at all
+  })
+
+  it('keeps the disk\'s step for a stale copy: its step is the one before the decision, not a gate to go back to', () => {
+    const at = (n: number, gate: number) => task({ step: step({ at: gate, decided: n ? decided(n, 1000 + n) : undefined, yourTurn: { reason: 'user', badge: `Gate ${gate}` } }), log: [{ at: n, by: 'engine', text: `copy ${n}` }] })
+    const disk = at(2, 2), stale = at(1, 1)
+    const kept = keepDecision(disk, stale)
+    expect(kept.step).toBe(disk.step)
+    expect(kept.log).toEqual(stale.log) // what the caller wrote besides the step is its own
+    expect(taskEventDrafts(disk, kept)).toEqual([]) // no rollback, so no unblocked and blocked pair
+    expect(keepDecision(disk, at(0, 0)).step).toBe(disk.step) // a copy from before any decision too
+    // A copy at the same counter is not older: its step is its own (the engine's moves between decisions).
+    const same = at(2, 3)
+    expect(keepDecision(disk, same).step?.at).toBe(3)
   })
 
   it('keeps a genuine next decision whose time is earlier than the disk\'s (the clock stepped back)', () => {
@@ -159,7 +175,7 @@ describe('the store keeps them with the task, and replays them', () => {
   const brief = (p: EventsPage) => p.events.map(e => `${e.shown}:${e.kind}${e.cause ?? e.decision ? `:${e.cause ?? e.decision}` : ''}`)
   const stepped = (p: EventsPage) => p.events.map(e => `${e.kind}${e.cause ?? e.decision ? `:${e.cause ?? e.decision}` : ''}@${e.step}`)
 
-  it('shows why the records a task already has are not enough: marks lose the cause, stateChanges tell each once', async () => {
+  it('shows why the records a task already has are not enough: marks lose the cause, stateRan keeps only the latest wait', async () => {
     const { store } = await open()
     await projects(store)
     const t0 = await store.addTask({ project: 'WEB', title: 'Colours', type: 'simple' })
@@ -173,7 +189,7 @@ describe('the store keeps them with the task, and replays them', () => {
     t = await store.saveTask({ ...t, step: step({ done: true, abandoned: true }) })
     // The marks repeat, but a question, a permission and a stop are the same "you" mark, and a failure the same "done" mark as a success.
     expect(t.marks!.map(m => (m.done ? 'done' : m.you ? 'you' : 'work'))).toEqual(['work', 'you', 'work', 'you', 'work', 'you', 'work', 'done'])
-    // The On state change command is told each once per task: the second and third waits are never told.
+    // The On state change command tells started and failed once per task, and a wait each time one begins (stateRan.waits: the latest).
     expect(Object.keys(t.stateRan!).sort()).toEqual(['failed', 'started', 'waits'])
     // The events tell all of it.
     expect(brief(await read(store))).toEqual([

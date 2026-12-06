@@ -39,7 +39,7 @@ import type { Automation, AutomationProposal, Mark } from '../../shared/pm/autom
 import { EXAMPLES } from '../../shared/pm/examples'
 import { afterRefusal, subTasks } from '../../shared/pm/feature'
 import { parseRefs } from '../../shared/pm/planRefs'
-import { eventOf, stateChanges, type TaskStateName } from '../../shared/pm/onState'
+import { eventOf, stateChanges, stateEventIds, type Replan, type StateEventIds, type TaskStateName } from '../../shared/pm/onState'
 import { folderIdentity, highestSeq, keepDecision, limitOf, readCursor, replayEvents, stampOf, taskEventDrafts, withEvents } from '../../shared/pm/taskEvents'
 import { SHARED_FIELDS, backToWorkspace, effectiveProject, followShared, isSharedField, cleanWorkspaceFields, effectiveProjects, liftShared, needsSink, sinkShared, isWorkspace, memberOverrides, ownWorkflow, workflowOverrides, effectiveWorkflow, sharedSetup, workspaceErrors, workspaceOf, workspaceTaskError, removeRefusal } from '../../shared/pm/workspace'
 import type { MapFile } from '../../shared/pm/workspaceMap'
@@ -113,7 +113,7 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
   }
   let queue: Promise<unknown> = Promise.resolve()
   // Told each task's state changes once saved (pmOnState.ts runs the project's command).
-  let onStates: ((t: Task, states: TaskStateName[]) => void) | undefined
+  let onStates: ((t: Task, states: TaskStateName[], ids: StateEventIds) => void) | undefined
   // The highest event seq given out (taskEvents.ts stampOf), read from the tasks at the first event.
   let lastSeq: number | undefined
   const serial = <T>(fn: () => Promise<T>): Promise<T> => {
@@ -277,16 +277,18 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
   })
   // The task with the marks on disk (a caller's copy may be older) and a new one if its step or turn changed.
   // Its state changes since (onState.ts) are kept on it, and told once it is saved.
-  const writeTask = async (t: Task) => {
+  // replan: what a workflow edit did to the task's step (onState.ts Replan), for a write it makes.
+  const writeTask = async (t: Task, replanned?: Replan) => {
     const disk = TASK_ID_RE.test(t.id) ? await readJson<Task>(path.join(files.tasks, `${t.id}.json`)) : null
     // The events seen stay seen, even when a caller's copy is older.
     const ran = disk?.stateRan || t.stateRan ? { stateRan: { ...disk?.stateRan, ...t.stateRan } } : {}
-    const now = Date.now(), m = withMark({ ...t, ...ran }, disk?.marks ?? t.marks, now), states = stateChanges(disk, m)
-    const marked0 = states.length ? { ...m, stateRan: { ...m.stateRan, ...Object.fromEntries(states.map(x => [eventOf(x), now])) } } : m
-    const marked = keepDecision(disk, marked0)
+    // The owner's decision, and the step it moved the task to, stay as on disk against an older copy (keepDecision): the
+    // marks, the changes told and the events below all follow the task as it is kept.
+    const now = Date.now(), m = withMark(keepDecision(disk, { ...t, ...ran }), disk?.marks ?? t.marks, now), states = stateChanges(disk, m, replanned)
+    const marked = states.length ? { ...m, stateRan: { ...m.stateRan, ...Object.fromEntries(states.map(x => [eventOf(x), now])) } } : m
     // The durable events of this transition go into the same file as the transition (taskEvents.ts):
     // the ones on disk stay, even when a caller's copy is older.
-    const drafts = taskEventDrafts(disk, marked)
+    const drafts = taskEventDrafts(disk, marked, replanned === 'replaced')
     if (drafts.length) lastSeq ??= highestSeq(await tasks())
     // prev: the last event committed. It moves on only once the file is saved: a save that fails
     // (even one that failed after the rename) makes the next read it from disk again.
@@ -295,7 +297,7 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
     try { await writeJson(path.join(files.tasks, `${t.id}.json`), out) }
     catch (e) { lastSeq = undefined; throw e }
     if (drafts.length) lastSeq = seq
-    if (states.length && onStates) setImmediate(() => onStates!(out, states))
+    if (states.length && onStates) setImmediate(() => onStates!(out, states, stateEventIds(states, drafts.length ? (out.events ?? []).slice(-drafts.length) : [])))
     return out
   }
   async function findProject(key: unknown) {
@@ -362,7 +364,7 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
       const moved = replan(taskPlan(before, task, p), taskPlan(after, task, p), task.step!, Date.now())
       if (!moved) continue
       const text = moved.from === moved.to ? `workflow changed: still at ${moved.to}` : `workflow changed: ${moved.from} is gone, on to ${moved.to}`
-      await writeTask({ ...task, step: moved.state, log: [...(task.log ?? []), { at: Date.now(), by: 'engine', text }].slice(-200) })
+      await writeTask({ ...task, step: moved.state, log: [...(task.log ?? []), { at: Date.now(), by: 'engine', text }].slice(-200) }, moved.from === moved.to ? 'renumbered' : 'replaced')
     }
   }
   // A member's overrides recomputed from its stored form (no change: nothing written).
