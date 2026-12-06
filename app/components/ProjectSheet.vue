@@ -47,7 +47,7 @@ const ready = ref<Record<string, string>>({}) // each other machine's last readi
 const loaded = ref(false)
 const error = ref('')
 const busy = ref('')
-const form = reactive({ name: '', coordinatorName: '', key: '', color: '', base: '', branchName: '', commitMessage: '', onStateCommand: '', onStateEvents: ['done'] as string[], archiveAfter: '', deleteBranch: true, agent: '', model: '', reviewAgent: '', reviewModel: '', reviewFallbackAgent: '', reviewFallbackModel: '', reach: {} as Record<string, string> })
+const form = reactive({ name: '', coordinatorName: '', key: '', color: '', base: '', branchName: '', commitMessage: '', onStateCommand: '', onStateEvents: ['done'] as string[], onStateRepeat: false, archiveAfter: '', deleteBranch: true, agent: '', model: '', reviewAgent: '', reviewModel: '', reviewFallbackAgent: '', reviewFallbackModel: '', reach: {} as Record<string, string> })
 const others = computed(() => (props.projects ?? []).filter(x => x.key !== p.value.key))
 // The sheet's latest copy of the project (a save answers before the prop follows).
 const last = shallowRef(props.project)
@@ -73,8 +73,8 @@ async function load(x = p.value) {
 // A workspace's base, branch name, archive delay and delete-branch are in its shared settings (liftShared).
 const fill = (raw: Project, prefs: Prefs, x = liftShared(raw)) => Object.assign(form, { name: x.name, coordinatorName: x.coordinatorName ?? '', key: shownKey(x), color: x.color ?? '', base: x.base ?? '', branchName: x.branchName ?? '', commitMessage: (x.kind === 'workspace' ? x.shared?.commitMessage : x.commitMessage) ?? '', ...onStateForm(x.kind === 'workspace' ? x.shared?.onStateChange : x.onStateChange), archiveAfter: String(archiveDays(x)), deleteBranch: x.deleteBranch !== false, agent: prefs.agent ?? '', model: prefs.model ?? '', reviewAgent: prefs.reviewAgent ?? '', reviewModel: prefs.reviewModel ?? '', reviewFallbackAgent: prefs.reviewFallbackAgent ?? '', reviewFallbackModel: prefs.reviewFallbackModel ?? '', reach: Object.fromEntries((x.reach ?? []).map(r => [r.project, r.level])) })
 // The On state change command and its events (none set: done ticked, for a first command).
-const onStateForm = (o?: OnStateChange) => ({ onStateCommand: o?.command ?? '', onStateEvents: o ? [...o.events] : ['done'] })
-const onStateBody = () => ({ command: form.onStateCommand, events: form.onStateEvents })
+const onStateForm = (o?: OnStateChange) => ({ onStateCommand: o?.command ?? '', onStateEvents: o ? [...o.events] : ['done'], onStateRepeat: o?.repeatWaits === true })
+const onStateBody = () => ({ command: form.onStateCommand, events: form.onStateEvents, ...(form.onStateRepeat ? { repeatWaits: true } : {}) })
 const STATE_LABEL: Record<StateEvent, string> = { started: 'Starts', waits: 'Waits for you', done: 'Done', failed: 'Fails or is stopped' }
 const toggleEvent = (e: StateEvent, on: boolean) => { form.onStateEvents = STATE_EVENTS.filter(x => (x === e ? on : form.onStateEvents.includes(x))) }
 // The worktree setup: paths one per line (or comma separated). Folders to
@@ -126,7 +126,7 @@ const followed = (x: Project) => {
 // following its workspace (its working branch, agents, worktree setup...),
 // and an unchanged agent never writes a workflow.
 const fields = () => {
-  const { name, coordinatorName, key: _k, color: _c, base, branchName, commitMessage, onStateCommand: _oc, onStateEvents: _oe, archiveAfter, deleteBranch, reach, ...prefs } = form
+  const { name, coordinatorName, key: _k, color: _c, base, branchName, commitMessage, onStateCommand: _oc, onStateEvents: _oe, onStateRepeat: _or, archiveAfter, deleteBranch, reach, ...prefs } = form
   return { name, coordinatorName, base, branchName, commitMessage, onStateChange: onStateBody(), archiveAfter: Number(archiveAfter), deleteBranch, reach: Object.entries(reach).map(([project, level]) => ({ project, level })), ...(workflow.value ? { prefs, worktree: setupBody() } : {}), ...(wsKind.value ? { instructionsFiles: instrBody() } : {}), ...(wsKind.value === 'workspace' ? { rootSkills: instr.rootSkills !== 'off' } : {}) } as Record<string, unknown>
 }
 const snap = (o: Record<string, unknown>) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, JSON.stringify(v)]))
@@ -145,7 +145,7 @@ const send = async () => {
   loadTaskAgents()
 }
 const auto = useAutosave(send, invalid)
-const GROUP: Record<string, string> = { instrFiles: 'instrMode', color: 'key', agent: 'worker', model: 'worker', reviewAgent: 'reviewer', reviewModel: 'reviewer', reviewFallbackAgent: 'fallback', reviewFallbackModel: 'fallback', noShare: 'share', onStateCommand: 'onState', onStateEvents: 'onState' }
+const GROUP: Record<string, string> = { instrFiles: 'instrMode', color: 'key', agent: 'worker', model: 'worker', reviewAgent: 'reviewer', reviewModel: 'reviewer', reviewFallbackAgent: 'fallback', reviewFallbackModel: 'fallback', noShare: 'share', onStateCommand: 'onState', onStateEvents: 'onState', onStateRepeat: 'onState' }
 // The key is typed in keyInput and saved only on blur or Enter (commitKey): a
 // pause mid-rename would make a partial key a real rename and a former key for good.
 const keyInput = ref('')
@@ -342,8 +342,9 @@ async function remove() {
             <span class="pm-on-state-events">
               <UCheckbox v-for="e in STATE_EVENTS" :key="e" :model-value="form.onStateEvents.includes(e)" :label="tl(STATE_LABEL[e])" size="lg" :data-testid="`pm-on-state-${e}`" @update:model-value="v => toggleEvent(e, v === true)" />
             </span>
+            <UCheckbox v-if="form.onStateEvents.includes('waits')" v-model="form.onStateRepeat" :label="tl('Run at every new wait, not once per task')" size="lg" data-testid="pm-on-state-repeat" />
             <small v-if="auto.errors.onState" class="form-error pm-field-error" role="alert">{{ t(auto.errors.onState) }}</small>
-            <small class="muted">{{ tl('A shell command run in the project\'s clone on its home machine when a task changes state (started, done, and failed or stopped once per task; waits for you each time it does), 30 s at most; its result goes to the task\'s log. The facts come as WHERDR_TASK_ID, WHERDR_TASK_TAG, WHERDR_TASK_TITLE, WHERDR_TASK_STATE, WHERDR_TASK_PR, WHERDR_PROJECT and WHERDR_TASK_EVENT.') }}</small>
+            <small class="muted">{{ tl('A shell command run in the project\'s clone on its home machine when a task changes state, once per task and event (Waits for you can run again at each new wait, if ticked), 30 s at most; its result goes to the task\'s log. The facts come as WHERDR_TASK_ID, WHERDR_TASK_TAG, WHERDR_TASK_TITLE, WHERDR_TASK_STATE, WHERDR_TASK_PR, WHERDR_PROJECT and WHERDR_TASK_EVENT.') }}</small>
             <small class="pm-on-state-warn">{{ tl('It runs with your rights on that machine.') }}</small>
           </span>
 

@@ -284,7 +284,12 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
     const ran = disk?.stateRan || t.stateRan ? { stateRan: { ...disk?.stateRan, ...t.stateRan } } : {}
     // The owner's decision, and the step it moved the task to, stay as on disk against an older copy (keepDecision): the
     // marks, the changes told and the events below all follow the task as it is kept.
-    const now = Date.now(), m = withMark(keepDecision(disk, { ...t, ...ran }), disk?.marks ?? t.marks, now), states = stateChanges(disk, m, replanned)
+    const now = Date.now(), m = withMark(keepDecision(disk, { ...t, ...ran }), disk?.marks ?? t.marks, now)
+    // Waits for you runs again at a new wait only for a project that opted in (onStateChange.repeatWaits): its setting is
+    // read only when that would add a wait, so an ordinary write costs nothing extra and the default is once per task.
+    const once = stateChanges(disk, m, false, replanned), again = stateChanges(disk, m, true, replanned)
+    const repeat = !once.includes('waits') && again.includes('waits') && !!projectOf(effectiveProjects(await projects()), m.project)?.onStateChange?.repeatWaits
+    const states = repeat ? again : once
     const marked = states.length ? { ...m, stateRan: { ...m.stateRan, ...Object.fromEntries(states.map(x => [eventOf(x), now])) } } : m
     // The durable events of this transition go into the same file as the transition (taskEvents.ts):
     // the ones on disk stay, even when a caller's copy is older.

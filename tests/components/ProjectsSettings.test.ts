@@ -242,6 +242,21 @@ it('the General tab saves by itself: typed text after a pause or on blur, a swit
   await vi.waitFor(() => expect(field('pm-branch-name').closest('.pm-field')!.querySelector('.form-error')).toBeNull())
 })
 
+it('On state change: Repeat shows with Waits for you, is off by default, and is sent only when ticked', async () => {
+  state = { ...state, enabled: true, projects: [{ ...web(), onStateChange: { command: './sync.sh', events: ['done'] } }] }
+  mounted = await mountSuspended(ProjectsSettings, { props: { active: true }, route: '/settings?section=projects&project=WEB&tab=general' })
+  await vi.waitFor(() => expect((inSheet('pm-on-state')!.querySelector('input') ?? inSheet('pm-on-state')) as HTMLInputElement).toHaveProperty('value', './sync.sh'), { timeout: 5000 })
+  const box = (id: string) => (inSheet(id)!.matches('input,button') ? inSheet(id) : inSheet(id)!.querySelector('input,button')) as HTMLElement
+  expect(inSheet('pm-on-state-repeat')).toBeNull() // no Waits for you ticked
+  box('pm-on-state-waits').click()
+  await vi.waitFor(() => expect(calls).toHaveLength(1))
+  expect(calls[0]!.body.onStateChange).toEqual({ command: './sync.sh', events: ['waits', 'done'] }) // unchanged shape
+  await vi.waitFor(() => expect(inSheet('pm-on-state-repeat')).toBeTruthy())
+  box('pm-on-state-repeat').click()
+  await vi.waitFor(() => expect(calls).toHaveLength(2))
+  expect(calls[1]!.body.onStateChange).toEqual({ command: './sync.sh', events: ['waits', 'done'], repeatWaits: true })
+})
+
 it('a key saves only on blur, then stays in the field and the badge, and the shared coordinators are read again', async () => {
   state = { ...state, enabled: true, projects: [web()] }
   const w = await mountSuspended(ProjectsSettings, { props: { active: true }, route: '/settings?section=projects&project=WEB&tab=general' })

@@ -242,17 +242,21 @@ its message under the field and keeps what you typed.
 - **On state change**: a shell command run on the project's home machine, in
   its clone, when one of its tasks **starts**, **waits for you**, is **done**,
   or **fails or is stopped** (tick the events you want), to keep an external
-  tracker in sync. **Starts**, **done** and **fails or is stopped** run at
-  most once per task. **Waits for you** runs each time the task begins a wait
-  for you: its second and third review, the next gate after an Accept, a
-  question after a permission. The same write again, an unrelated update, a
-  restart, a task saved before this rule while it waits, a copy of the task
+  tracker in sync. Each event runs at most once per task, **waits for you**
+  included, unless you tick *Run at every new wait, not once per task* (shown
+  with **waits for you**; off by default, so for a setting saved without it,
+  and a workspace shares it with the command). With it ticked, **waits for
+  you** runs each time a started task begins a wait for you: its second and
+  third review, the next gate after an Accept, a question after a permission.
+  The same write again, an unrelated update, a restart, a task saved before the
+  opt-in while it waits, a copy of the task
   older than the disk's (it shows again a gate you have since decided), or a
   workflow edit that only renumbers the steps of a task waiting at the same kind
   of gate tell nothing; a workflow edit that replaces the gate it waits at with
   another one of yours is a new wait, even at the same place; a stop or a failed action is the
   *fails or is stopped* event, never a wait; a task that never started (held
-  for memory or a machine) is told its first wait only. A snooze or dismiss in
+  for memory or a machine) is told its first wait only, ticked or not. Turning it on
+  changes no task already waiting: the next new wait is the first one told. A snooze or dismiss in
   *Tasks to review* changes nothing here: the command follows the task, not
   what you see (every transition, repeats included, is in
   [Task events](#task-events-replaying-what-you-missed)). The facts come as
@@ -1218,14 +1222,16 @@ A trust question that only the agent's screen shows (Claude Code's box for a
 folder added with `--add-dir`, which wherdr does not answer for you) is a
 `permission` wait like any other: a `blocked` and its `unblocked` event each time
 it appears, and a call of *On state change* for it when the project has
-**Waits for you** on. The events have the shape of any other; there are more of
+**Waits for you** on (the first one, or each one with the opt-in). The events have the shape of any other; there are more of
 them than before for a project whose agents are asked this.
 
 Every wait and every end is an edge, so a task that is blocked and unblocked
 five times has five pairs, each with its cause; *On state change* tells
-*waits for you* for each of these waits of yours (not a stop or a failed action, which
+*waits for you* for the first of these waits of yours, or for each of them in a
+project that ticked *Run at every new wait, not once per task* (not a stop or a failed action, which
 are its *fails or is stopped* event, once per task), with the `seq` of the
-`blocked` event in `WHERDR_TASK_EVENT`, and its other events once per task. A
+`blocked` event in `WHERDR_TASK_EVENT`, and its other events once per task.
+The events are the same whatever the setting. A
 task's time marks cannot tell a question from a stop. A write that changes none of these makes no event (a log line, a
 title, a changed question is not one). The events of one write come in this
 order: `started`, `decided`, `unblocked`, `blocked`, `failed`, `done`. An
@@ -1238,7 +1244,7 @@ workflow edit that replaces the step a task waits at by another of your gates
 does the same at the same index (an `unblocked`, then a `blocked`); one that
 only adds or removes an earlier step renumbers it, which the events also tell as
 an `unblocked` and a `blocked` (the `step` differs), and which *On state change*
-does not run for. A task
+does not run for, ticked or not. A task
 that ends, *Mark done* included, ends every wait it had, a task parked on
 another task too.
 
@@ -1360,7 +1366,7 @@ decided, and the line it adds is kept. Two writes that
 each decide from the same state carry the same counter, which cannot be
 ordered: the one saved first is told, the other's decision is not (the store
 has no general lost-update handling, and none is added for this).
-*On state change* follows the task as it is on disk in the same way. An older
+*On state change*, with that opt-in, follows the task as it is on disk in the same way. An older
 copy that shows the wait the disk already shows tells nothing, and neither does
 one behind the disk's decision counter: it keeps the disk's step, so the gate
 you accepted is not shown, recorded or told again, by that write or by the next
