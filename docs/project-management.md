@@ -1160,6 +1160,12 @@ number steps again.
 | `failed` | the task fails | `cause: abandoned` (ended without a merge, an archive of a stopped task included) or `action` |
 | `done` | the task ends (a feature closed by its coordinator is not one: it has no step, so it tells nothing) | `cause: merged` (a merge step succeeded, or its PR was merged and said so), `marked` (*Mark done*, finished where it stood), or `completed` (the workflow ended with no merge, as the default workflow's does) |
 
+A trust question that only the agent's screen shows (Claude Code's box for a
+folder added with `--add-dir`, which wherdr does not answer for you) is a
+`permission` wait like any other: a `blocked` and its `unblocked`, and a call
+of *On state change*, once each time it appears. Their shape is the same; there
+are more of them than before for a project whose agents are asked this.
+
 Every wait and every end is an edge, so a task that is blocked and unblocked
 five times has five pairs, each with its cause; *On state change* tells
 *waits for you* for each of these waits of yours (not a stop or a failed action, which
