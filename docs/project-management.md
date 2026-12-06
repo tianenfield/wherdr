@@ -1126,6 +1126,60 @@ A bad `view`, an unknown parameter or project, or `projects` without
 `view=summary` is a 400 `bad_input`. With no query, the route answers with the
 full board, as before.
 
+### The events read: what happened while you were away
+
+A consumer that was not connected (a notifier, a dashboard) can read what the
+tasks did since a time: `GET /api/pm/events?since=<ms>&limit=<n>`. It reads
+the marks every task already keeps (the times of its steps and waits), so
+nothing else is stored, and it only reads: it never waits for a save. Events
+come oldest first, each `{ at, task, project, event, step, cause?, end? }`,
+with no title, question or log line:
+
+| `event` | When | `cause` or `end` |
+| --- | --- | --- |
+| `needs-you` | the task waits for you | `stopped`, `question`, `permission`, `auth` (its agent waits), `review` (a step ends with you), `timeout`, `rounds`, `action`, `waiting` |
+| `failed` | it waits because an action failed, or for no reason it knows (also sent as a `needs-you`) | `action`, `waiting` |
+| `resumed` | it goes on after a wait | none |
+| `done` | it ended | `end`: `landed` (what it was for), `marked` (done where it stood), `abandoned` |
+
+Waits are classified by the code of the automations' events (*needs-you*,
+*failed*), with one difference: a stop is a `needs-you` here, where automations
+leave out what you chose yourself. A change of cause is a new wait, so a
+question followed by a permission is two `needs-you`.
+
+The answer is `{ events, next, more, now, gap? }`. `since` is required: a time in
+milliseconds (0 for all that is kept), and only events saved after it come back. Ask again
+with `since=<next>`; `more` says that events after `next` are kept. `limit`
+is 1 to 200 (50 by default); a page can be longer by the events saved in the
+same millisecond as its last, so `next` never skips one. With nothing new,
+`next` is the `since` you sent. To start from now, use `now`. `gap` means a
+task may have dropped marks after `since` (it keeps its last 200): reconcile
+with the board. A missing or bad `since`, or a bad `limit`, is a 400 `bad_input`.
+
+Limits to know:
+
+- Times are the server's clock when the change was saved. A save that
+  lands while a read is under way can share the millisecond of the last event
+  read, or a slightly earlier one. To catch it, overlap the start of each poll
+  only: begin from a few seconds before the last `next`, then follow each
+  `next` exactly within that poll (an overlap on every page would return the
+  same page again). Drop what you have already seen: an event is told apart
+  by `task`, `at`, `event`, `step`, `cause` and `end`. Two events equal in all
+  of these (the same wait begun twice in one millisecond) cannot be told apart.
+- A clock set back gives later marks earlier times: each mark is judged by its
+  own time, so none after `since` is hidden, but events can come with times
+  lower than ones already read, which the overlap covers only for a few seconds.
+- A removed task's events go with it, and nothing says so; the board is the
+  state to reconcile with. A task that started before this read has no `cause`
+  or `end` on its older marks.
+- With a passkey on, only the browser session passes the lock (`/api/pm/cli`
+  alone takes a token, for the coordinators' own commands): a headless consumer
+  cannot call this route. Without one, it is open to this computer and the
+  tailnet like the other reads.
+
+The route answers a request with no `since` as before, with the cursor read of
+[Task events](#task-events-replaying-what-you-missed); the two never mix.
+
 ### Task events: replaying what you missed
 
 A push or a command run (*On state change*) reaches only what is listening when

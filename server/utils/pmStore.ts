@@ -404,6 +404,8 @@ export function createPmStore(dir = path.join(DATA_DIR, 'projects')) {
     }),
     enabled,
     tasks,
+    // The projects as stored, for a read that must write nothing: `projects` first runs the migrations, which save files.
+    storedProjects: readProjects,
     // Each member with its workspace's settings in force (effectiveProject).
     projects: async () => effectiveProjects(await projects()),
     // A task by its id, or by a key the project had or has now (WD-5 finds WHR-5).
